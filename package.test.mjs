@@ -25,6 +25,7 @@ test('the distribution includes the dashboard and relay but no trial state, test
     'diagram.html',
     'phone.mjs',
     'host.mjs',
+    'mac-tailnet.mjs',
     'devices.mjs',
     'passkeys.mjs',
     'travel.sh',

@@ -4,6 +4,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Preview on-demand macOS access with `/remote connect tailscale`. Direct HTTPS on the Mac’s tunnel address replaces the need for a Serve socket on this platform. Physical Mac-to-phone verification remains open in [#4](https://github.com/KirkDiggler/pi-companion/issues/4). Persistent Travel Mode remains Linux-only.
+
 - Reorganized installation, pairing and Travel Mode instructions by use case. Removed references to versions that predate the public repository.
 
 ## 0.9.0 · On-demand hosting on macOS

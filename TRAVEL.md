@@ -1,4 +1,17 @@
-# Private remote access on Linux
+# Private remote access
+
+## macOS · on-demand preview
+
+**Not yet verified on a physical Mac and phone.** See [the acceptance checklist](https://github.com/KirkDiggler/pi-companion/issues/4). Start with the Tailscale Standalone app, signed into the same account on both devices. Enable MagicDNS and HTTPS certificates, restrict access to trusted devices, and allow the phone to reach the Mac on TCP 8443. Issuing a certificate publishes the machine DNS name in certificate transparency logs. Avoid sensitive machine names.
+
+The Mac host uses **direct HTTPS** on its Tailscale IPv4 address. Do **not** run the Linux Serve commands, enable Funnel or forward a router port. The [Mac sandbox can block Serve’s Unix-socket connection](https://github.com/tailscale/tailscale/issues/21900). The Mac code does not rely on forwarded identity headers. It checks the local tunnel address and matches the peer’s Tailscale address to the desktop owner before browser authentication.
+
+1. [Install through Pi](README.md#quick-start). On the Mac verify the VPN is connected and `tailscale status` works as your regular user. If the CLI is not on PATH, Companion also checks `/Applications/Tailscale.app/Contents/MacOS/Tailscale`. Do not run Pi as root.
+2. Stop any existing dashboard with `/remote shutdown`. In Pi enter `/remote connect tailscale`. Wait for the trusted `https://…ts.net:8443/` URL and PIN. The hub requests a certificate using `tailscale cert` and keeps the key in memory. If status, the tunnel, or certificate issuance is unavailable, stop and check your local Tailscale app, account and CLI permissions. There is no fallback to the LAN.
+3. Turn off Wi-Fi on the phone, leave Tailscale on and open the exact URL including the port. Never accept a certificate warning. Enter the PIN. Check `/remote devices`, send a test message and reply, and run `/join` in a second Pi terminal. Confirm you see both conversations. Try `/remote revoke <browser-id>` and verify that browser returns to pairing.
+4. `/remote shutdown` ends access. No Serve route needs cleanup. To return to LAN use `/remote connect <private IPv4>`. Four idle hours or the last terminal leaving also stops the on-demand hub. Reconnect after a VPN or identity change.
+
+## Linux · choose a mode
 
 Choose **[on-demand access](#on-demand-access)** if someone at the computer can start the dashboard and issue a PIN. Choose **[Travel Mode](#travel-mode)** if you want to return days later and unlock with a passkey. Both use [Tailscale Serve](https://tailscale.com/kb/1312/serve) for private HTTPS. Neither requires public internet exposure.
 

@@ -31,3 +31,5 @@ jobs:
       - run: npm test
       - name: Git install, paired Chrome and two Pi sessions
         run: npm run walk:host
+      - name: Private HTTPS and passkeys (simulated tailnet)
+        run: npm run walk:travel

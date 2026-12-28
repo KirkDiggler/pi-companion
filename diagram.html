@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><style nonce="NONCE">body{margin:0;background:#15262d;color:#abc3c9;font:14px system-ui;text-align:center}svg{display:block;width:100%;height:auto;max-height:650px;margin:auto;pointer-events:none}</style><div id="plot">Drawing…</div>
+<script nonce="NONCE">/*LIB*/</script>
+<script nonce="NONCE">
+window.addEventListener('message',async event=>{
+  if(event.source!==parent || typeof event.data!=='string')return;
+  const plot=document.getElementById('plot');
+  try{
+    if(event.data.length>12000||/%%\{|^\s*---|^\s*click\s/im.test(event.data))throw Error();
+    mermaid.initialize({startOnLoad:false,theme:'dark',securityLevel:'strict',htmlLabels:false,flowchart:{htmlLabels:false},maxEdges:100});
+    const {svg}=await mermaid.render('chart',event.data);
+    plot.innerHTML=svg;
+    if(!plot.querySelector('svg'))throw Error();
+    new ResizeObserver(()=>parent.postMessage({height:plot.offsetHeight},'*')).observe(plot);
+  }catch{parent.postMessage({failed:true},'*');}
+},{once:true});
+</script>

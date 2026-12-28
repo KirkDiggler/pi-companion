@@ -1,0 +1,18 @@
+# Security and privacy
+
+Pi Companion is a single-user extension for trusted devices, not a multi-user service or a sandbox. A paired browser can read every shared session, including future joins, and send messages that cause an agent to run tools with your local privileges. Terminal-only prompts stay at the terminal. Local processes running under your user account are inside the trust boundary.
+
+## Connecting safely
+
+- Start on loopback. On a trusted LAN, compare the entire SHA-256 certificate fingerprint with the terminal **before** entering a PIN. If the browser cannot show it, stop. Never post pairing details or screenshots of them.
+- Away from home, use only private [Tailscale Serve](TRAVEL.md) with access limited to trusted devices. Never use Funnel, public reverse proxies or port forwarding. Never expose the terminal control socket. Check the exact HTTPS address and stop on certificate warnings.
+- Browser access expires after four hours of inactivity. Passkeys may sync across devices. `/remote devices` and `/remote revoke <browser-id>` manage browser access; `/remote passkeys` and `/remote forget <passkey-id>` manage travel credentials. Revoke lost devices in Tailscale too. `/remote shutdown` stops the hub.
+- Leave optional dispatch disabled unless every paired device should be able to approve starting a new agent. Treat incoming briefs, screenshots, files, links and generated artifacts as untrusted content, not authorization.
+
+## Data
+
+Pi owns its local transcripts. Companion stores Pages and maps in local Git history, plus image copies and optional public passkey records under `~/.pi/companion`. Old revisions can contain information removed from the current Page. Forks may retain independent copies. Removing the extension does not erase this data. A paired tab can retain data already displayed even after revocation. Messages and submitted photos may go to the model provider configured in Pi. Verify visuals and attachments before sharing. Do not post live session data in public reports.
+
+## Reporting a concern
+
+Use the repository’s **Security → Report a vulnerability** option when available. Otherwise, open a public issue requesting a private contact channel **without technical details, logs, credentials or user data**. Include the affected version, platform and the observed impact privately. This project has not undergone an independent security audit.

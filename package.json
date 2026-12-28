@@ -1,0 +1,67 @@
+{
+  "name": "pi-companion",
+  "version": "0.8.1",
+  "description": "A local, opt-in dashboard for live Pi sessions, shared artifacts and reviewed handoffs.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./bridge.ts"
+    ]
+  },
+  "files": [
+    "CHANGELOG.md",
+    "TRAVEL.md",
+    "bridge.ts",
+    "local.mjs",
+    "lineage.mjs",
+    "hub.mjs",
+    "phone.mjs",
+    "devices.mjs",
+    "passkeys.mjs",
+    "travel.sh",
+    "pi-companion-travel.service",
+    "dispatch.mjs",
+    "artifact.mjs",
+    "page-tools.mjs",
+    "images.mjs",
+    "document.mjs",
+    "shape.mjs",
+    "publish-map.mjs",
+    "index.html",
+    "phone.js",
+    "page.js",
+    "board.js",
+    "diagram.html",
+    "map.js",
+    "map.css"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "walk": "node walk.mjs",
+    "walk:travel": "node travel-walk.mjs",
+    "walk:dispatch": "DISPATCH_WALK=1 xvfb-run -a dbus-run-session -- node walk.mjs"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "dependencies": {
+    "@simplewebauthn/browser": "^14.2.0",
+    "@simplewebauthn/server": "^14.2.1",
+    "markdown-it": "15.1.1",
+    "mermaid": "13.0.0",
+    "parse5": "8.1.1",
+    "qrcode": "1.5.4",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

@@ -1,0 +1,1119 @@
+// Run with node walk.mjs. Real Pi terminals and Chrome; local scripted provider only.
+import { chromium } from 'playwright-core';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFileSync, copyFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { sampleGap, workspace } from './fixture.mjs';
+import { createServer as tcpServer } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import tls from 'node:tls';
+import { save } from './artifact.mjs';
+import { existsSync } from 'node:fs';
+mkdirSync('.superpowers', { recursive: true });
+const root = mkdtempSync('/tmp/companion-walk-');
+process.env.COMPANION_HOME = root + '/pages';
+const launchTest = process.env.DISPATCH_WALK === '1';
+const starts = [];
+const pagePrompts = [];
+const pageCalls = [
+  ['read_page', {}],
+  [
+    'update_page',
+    { base: 'new', markdown: '# Two guards\n\nOnly one joins the game.', summary: 'First decision' },
+  ],
+  ['read_shape_map', {}],
+  [
+    'update_shape_map',
+    {
+      base: 'new',
+      title: 'Patrol and play',
+      summary: 'Trace',
+      nodes: [
+        { id: 'guard', name: 'Guard' },
+        { id: 'game', name: 'Game' },
+      ],
+      links: [{ from: 'guard', to: 'game', label: 'joins' }],
+    },
+  ],
+];
+const packagePath = root + '/.local/share/pi-companion/app';
+const release = JSON.parse(readFileSync('package.json', 'utf8')).version;
+const piEnvironment = (agent) => ({
+  ...process.env,
+  HOME: root,
+  PI_CODING_AGENT_DIR: agent,
+  PI_OFFLINE: '1',
+  XDG_RUNTIME_DIR: root,
+  npm_config_cache: process.env.npm_config_cache || process.env.HOME + '/.npm',
+});
+const piPackage = (agent, verb) =>
+  execFileSync('pi', [verb, packagePath], { env: piEnvironment(agent), encoding: 'utf8' });
+const reserve = tcpServer();
+await new Promise((r) => reserve.listen(0, '127.0.0.1', r));
+const port = reserve.address().port;
+await new Promise((r) => reserve.close(r));
+if (launchTest) {
+  assert(process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS, 'Use the isolated Xvfb walk');
+  mkdirSync(root + '/sample-workspace');
+  mkdirSync(root + '/.config/pi-companion', { recursive: true });
+  writeFileSync(
+    root + '/.config/pi-companion/dispatch.json',
+    JSON.stringify({
+      ...workspace,
+      directory: root + '/sample-workspace',
+      pi: root + '/.pi/agent/bin/pi',
+    }),
+    { mode: 0o600 },
+  );
+  mkdirSync(root + '/.pi/agent/bin', { recursive: true });
+  const real = execFileSync('which', ['pi'], { encoding: 'utf8' }).trim();
+  assert(/^\/[a-zA-Z0-9_./-]+$/.test(real));
+  writeFileSync(
+    root + '/.pi/agent/bin/pi',
+    `#!/bin/sh\necho $$ > '${root}/worker.pid'\nexec '${real}' --agent-dir '${root}/worker' --offline --no-approve --no-context-files --no-mcp --no-skills --no-prompt-templates --no-builtin-tools --model sample/demo --tui-mode regular "$@"\n`,
+    { mode: 0o700 },
+  );
+}
+const model = createServer(async (req, res) => {
+  let input = '';
+  for await (const b of req) input += b;
+  const data = JSON.parse(input);
+  const content = data.messages.at(-1).content;
+  const text = typeof content === 'string' ? content : content[0].text;
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  function push(delta, finish_reason = null) {
+    res.write(
+      'data: ' +
+        JSON.stringify({
+          id: 'sample',
+          object: 'chat.completion.chunk',
+          created: 1,
+          model: 'demo',
+          choices: [{ index: 0, delta, finish_reason }],
+        }) +
+        '\n\n',
+    );
+  }
+  if (
+    Array.isArray(content) &&
+    content.some(
+      (c) =>
+        c.type === 'image_url' && /^data:image\/(webp|png|jpeg);base64,.{100}/.test(c.image_url.url),
+    )
+  ) {
+    push({
+      role: 'assistant',
+      content: text.includes('From my camera')
+        ? 'Camera image received'
+        : 'Photo without caption received',
+    });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  const previous = data.messages.at(-1).tool_call_id?.match(/^call_artifact_(\d)$/);
+  if (['private-0', 'Only one guard joins the game', 'desktop still here'].includes(text)) {
+    pagePrompts.push({
+      text,
+      guided: data.messages.some(
+        (m) => m.role === 'system' && JSON.stringify(m.content).includes('companion_page'),
+      ),
+      tools:
+        data.tools?.map((t) => t.function.name).filter((n) => pageCalls.some(([name]) => name === n)) ||
+        [],
+    });
+  }
+  if (text === 'The guard returns after play' || previous?.[1] === '4' || previous?.[1] === '5') {
+    if (previous?.[1] === '5') {
+      push({ role: 'assistant', content: 'Fixture map revised.' });
+      push({}, 'stop');
+    } else {
+      const revise = previous?.[1] === '4';
+      const args = revise
+        ? {
+            ...pageCalls[3][1],
+            base: JSON.parse(text).base,
+            title: 'Return to patrol',
+            summary: 'Clarify the return trip',
+          }
+        : {};
+      push({
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: revise ? 'call_artifact_5' : 'call_artifact_4',
+            type: 'function',
+            function: {
+              name: revise ? 'update_shape_map' : 'read_shape_map',
+              arguments: JSON.stringify(args),
+            },
+          },
+        ],
+      });
+      push({}, 'tool_calls');
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (text === 'Only one guard joins the game' || previous) {
+    const index = previous ? Number(previous[1]) + 1 : 0;
+    if (index === pageCalls.length) {
+      push({ role: 'assistant', content: 'Fixture artifacts ready.' });
+      push({}, 'stop');
+    } else {
+      const [name, args] = pageCalls[index];
+      push({
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_artifact_' + index,
+            type: 'function',
+            function: { name, arguments: JSON.stringify(args) },
+          },
+        ],
+      });
+      push({}, 'tool_calls');
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (text === 'Show the castle screenshot') {
+    if (!data.tools?.some((t) => t.function.name === 'share_image')) {
+      push({ role: 'assistant', content: 'Image tool absent' });
+      push({}, 'stop');
+    } else {
+      push({
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_shot',
+            type: 'function',
+            function: {
+              name: 'share_image',
+              arguments: JSON.stringify({ path: root + '/shot.png', caption: 'Castle screenshot' }),
+            },
+          },
+        ],
+      });
+      push({}, 'tool_calls');
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (data.messages.at(-1).tool_call_id === 'call_shot') {
+    push({
+      role: 'assistant',
+      content:
+        '[Inspect castle](https://example.org/keep) https://example.org/room /tmp/p1648.png [local](file:///tmp/private) ![external](https://example.org/no.png)',
+    });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (text === 'Offer the sample gap') {
+    push({
+      role: 'assistant',
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call_gap',
+          type: 'function',
+          function: { name: 'add_gap', arguments: JSON.stringify(sampleGap) },
+        },
+      ],
+    });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (typeof text === 'string' && text.startsWith('Companion assignment:')) {
+    starts.push(text);
+    push({
+      role: 'assistant',
+      content: 'Starting isolated fixture.',
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call_focus',
+          type: 'function',
+          function: {
+            name: 'companion_report',
+            arguments: JSON.stringify({ kind: 'focus', text: 'Inspecting the document preview' }),
+          },
+        },
+      ],
+    });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (data.messages.at(-1).role === 'tool' && data.messages.at(-1).tool_call_id === 'call_finding') {
+    push({
+      role: 'assistant',
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call_handoff',
+          type: 'function',
+          function: {
+            name: 'companion_report',
+            arguments: JSON.stringify({
+              kind: 'handoff',
+              text: 'Fixture ready for consumer verification',
+            }),
+          },
+        },
+      ],
+    });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (data.messages.at(-1).role === 'tool' && data.messages.at(-1).tool_call_id === 'call_focus') {
+    push({
+      role: 'assistant',
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call_finding',
+          type: 'function',
+          function: {
+            name: 'companion_report',
+            arguments: JSON.stringify({
+              kind: 'finding',
+              text: 'Fixture finding: compare the two supplied terms',
+            }),
+          },
+        },
+      ],
+    });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (text === 'draw the route') {
+    push({ role: 'assistant', content: 'Route\n\n```mermaid\nflowchart TD\n A[Gate] -->' });
+    await sleep(1600);
+    push({ content: ' B[Castle]\n```\n\n```mermaid\nnot a chart\n```\n\n```js\nconst gate = 1;\n```' });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  push({ role: 'assistant', content: 'Received: ' + text });
+  await sleep(text === 'check activity' ? 2600 : 120);
+  push({ content: ' — done.' });
+  push({}, 'stop');
+  res.end('data: [DONE]\n\n');
+});
+await new Promise((r) => model.listen(0, '127.0.0.1', r));
+const children = [];
+async function terminal(i) {
+  const dir = root + '/' + i;
+  mkdirSync(dir, { recursive: true });
+  if (i !== 0) piPackage(dir, 'install');
+  writeFileSync(
+    dir + '/models.json',
+    JSON.stringify({
+      providers: {
+        sample: {
+          baseUrl: `http://127.0.0.1:${model.address().port}/v1`,
+          api: 'openai-completions',
+          apiKey: 'dummy',
+          models: [{ id: 'demo', input: ['text', 'image'] }],
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    dir + '/probe.ts',
+    `export default function(pi){pi.registerCommand('probe',{description:'probe',handler:async(_,ctx)=>ctx.ui.notify('SESSION='+ctx.sessionManager.getSessionId(),'info')});pi.registerCommand('waitprobe',{description:'test',handler:async(_,ctx)=>{await ctx.ui.confirm('Wait here','Continue?')}})}`,
+  );
+  const child = spawn(
+    'script',
+    [
+      '-qefc',
+      `stty rows 48 cols 180; exec pi --agent-dir ${dir} --offline ${i === 0 ? '--session-dir ' + dir + '/sessions' : '--no-session'} --no-approve --no-context-files --no-mcp --no-skills --no-prompt-templates --no-builtin-tools --model sample/demo -e ${dir}/probe.ts --tui-mode regular`,
+      '/dev/null',
+    ],
+    { env: { ...piEnvironment(dir), PI_COMPANION_PORT: String(port), TERM: 'xterm-256color' } },
+  );
+  children.push(child);
+  let log = '';
+  child.stdout.on('data', (b) => (log += b.toString().replace(/\x1b\[[0-9;?<>:]*[a-zA-Z]/g, '')));
+  const type = async (s) => {
+    child.stdin.write(s);
+    await sleep(135);
+    child.stdin.write('\r');
+    await sleep(240);
+  };
+  const expect = async (re) => {
+    for (let k = 0; k < 95; k++) {
+      if (re.test(log)) return log.match(re)[0];
+      await sleep(100);
+    }
+    throw Error(
+      'Missing ' +
+        re +
+        ' in terminal ' +
+        i +
+        ' ' +
+        log
+          .slice(-1600)
+          .replace(/PIN:.*/g, '')
+          .replace(/\s+/g, ' '),
+    );
+  };
+  await sleep(2500);
+  await type('/probe');
+  const id = (await expect(/SESSION=[a-f0-9-]+/)).slice(8);
+  await type('/name ' + ['Castle', 'Rules', 'Web', 'Web'][i]);
+  await type('private-' + i);
+  await expect(new RegExp('Received: private-' + i + ' — done'));
+  await type('/remote status');
+  await expect(/Pi Companion 0\.1\.0 · not connected/);
+  return {
+    child,
+    type,
+    expect,
+    id,
+    reset: () => {
+      log = '';
+    },
+    esc: () => child.stdin.write('\x1b'),
+  };
+}
+let browser;
+try {
+  const env = piEnvironment(root + '/0');
+  mkdirSync(root + '/0/extensions', { recursive: true });
+  const trial = root + '/0/extensions/pi-companion-dispatch-trial.ts';
+  writeFileSync(trial, '');
+  assert.throws(
+    () => execFileSync('bash', ['install.sh'], { env, stdio: 'pipe' }),
+    /Temporary extension/,
+  );
+  rmSync(trial);
+  execFileSync('bash', ['install.sh'], { env, stdio: 'pipe' });
+  assert(execFileSync('pi', ['list'], { env, encoding: 'utf8' }).includes(packagePath));
+  assert(!existsSync(packagePath + '/node_modules/playwright-core'));
+  assert(!existsSync(packagePath + '/node_modules/typebox'));
+  const shim = root + '/fail-install';
+  mkdirSync(shim);
+  writeFileSync(shim + '/pi', '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+  writeFileSync(packagePath + '/old-release', 'preserve');
+  assert.throws(() =>
+    execFileSync('bash', ['install.sh'], {
+      env: { ...env, PATH: shim + ':' + env.PATH },
+      stdio: 'pipe',
+    }),
+  );
+  assert.equal(readFileSync(packagePath + '/old-release', 'utf8'), 'preserve');
+  console.log('PASS failed update restored prior package');
+  console.log(
+    'PASS refused conflicting loader; installed independent production package via pi install',
+  );
+  // Load a different version from exactly the same path before replacing the package.
+  // Pi reloads the TS factory but may retain native ESM dependencies across /reload.
+  const manifestPath = packagePath + '/package.json';
+  const previous = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  previous.version = '0.1.0';
+  writeFileSync(manifestPath, JSON.stringify(previous));
+  const [a, b, c, d] = await Promise.all([0, 1, 2, 3].map(terminal));
+  execFileSync('bash', ['install.sh'], { env, stdio: 'pipe' });
+  await Promise.all([a, b, c, d].map((t) => t.type('/reload')));
+  await sleep(1700);
+  for (const t of [a, b, c, d]) {
+    await t.type('/remote version');
+    await t.expect(new RegExp('Pi Companion ' + release.replaceAll('.', '\\.')));
+  }
+  console.log('PASS four open Pi terminals picked up the new package version after /reload');
+  if (launchTest) {
+    mkdirSync(root + '/worker/extensions', { recursive: true });
+    copyFileSync(root + '/0/models.json', root + '/worker/models.json');
+    piPackage(root + '/worker', 'install');
+  }
+
+  await a.type('/join');
+  await a.expect(/No Companion dashboard running/);
+  assert(!existsSync(root + '/pi-companion/hub.sock'));
+  await a.type('/remote connect 127.0.0.1');
+  const url = await a.expect(/https:\/\/127.0.0.1:\d+\//);
+  assert.equal(+new URL(url).port, port);
+  const pin = (await a.expect(/PIN: [0-9]{10}/)).slice(5);
+  const fp = (await a.expect(/SHA256: [0-9A-F:]{95}/)).slice(8);
+  const socket = tls.connect({
+    host: '127.0.0.1',
+    port: Number(new URL(url).port),
+    rejectUnauthorized: false,
+  });
+  await new Promise((r, j) => {
+    socket.once('secureConnect', r);
+    socket.once('error', j);
+  });
+  assert.equal(socket.getPeerCertificate().fingerprint256, fp);
+  socket.end();
+  browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
+  const p = await browser.newPage({ viewport: { width: 390, height: 820 }, ignoreHTTPSErrors: true });
+  p.setDefaultTimeout(5500);
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  await p.goto(url);
+  const api = (path, body, auth = true) =>
+    p.evaluate(
+      async ({ path, body, auth }) =>
+        (
+          await fetch(path, {
+            method: body ? 'POST' : 'GET',
+            headers: {
+              'Content-Type': 'text/plain',
+              ...(auth ? { Authorization: 'Bearer ' + sessionStorage.getItem('access') } : {}),
+            },
+            body,
+          })
+        ).status,
+      { path, body, auth },
+    );
+  assert.equal(await api('/events', null, false), 401);
+  await p.fill('#pin', pin);
+  await p.click('#pair button[type=submit]');
+  const card = (name) => p.locator('.session').filter({ hasText: name });
+  await card('Castle').waitFor();
+  assert.equal(await p.locator('.session').count(), 1);
+  assert.equal(await p.locator('#build').innerText(), release);
+  assert.throws(
+    () => execFileSync('bash', ['install.sh'], { env, stdio: 'pipe' }),
+    /Stop the running Companion service/,
+  );
+  assert.equal(await api('/pair', pin, false), 403);
+  // A rejected registration should leave a useful reason, not a generic disconnect notice.
+  await b.type('/remote connect 127.0.0.2');
+  await b.expect(/Companion is already on 127\.0\.0\.1/);
+  await Promise.all([b.type('/join'), c.type('/join'), d.type('/remote connect')]);
+  await b.expect(/Joined Companion dashboard/);
+  await b.type('/remote status');
+  await b.expect(/connected · 4 sessions · paired/);
+  await b.type('/join');
+  await b.expect(/Already connected/);
+  await p.locator('.session').nth(3).waitFor();
+  assert.equal(await card('Web').count(), 2);
+  await d.type('/name Web Client');
+  await card('Web Client').waitFor();
+  console.log('PASS one pairing, opt-in, four names, duplicate and rename');
+  await p.getByText('Browser 1', { exact: true }).waitFor();
+  const activityResponse = p.waitForResponse(url + 'activity');
+  await p.locator('.session').filter({ hasText: 'Castle' }).click();
+  assert.equal((await activityResponse).status(), 204);
+  await p.fill('#composer textarea', 'phone draft');
+  await b.type('/remote pair');
+  const nextPin = (await b.expect(/PIN: [0-9]{10}/)).slice(5);
+  assert.notEqual(nextPin, pin);
+  const desktop = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    ignoreHTTPSErrors: true,
+  });
+  desktop.setDefaultTimeout(6500);
+  desktop.on('pageerror', (e) => errors.push(e.message));
+  await desktop.goto(url);
+  await desktop.fill('#pin', nextPin);
+  await desktop.click('#pair button[type=submit]');
+  await desktop.getByText('Browser 2', { exact: true }).waitFor();
+  const second = await desktop.evaluate(() => sessionStorage.getItem('access'));
+  assert(second && second !== (await p.evaluate(() => sessionStorage.getItem('access'))));
+  await desktop.locator('.session').filter({ hasText: 'Castle' }).click();
+  await desktop.fill('#composer textarea', 'From Chrome');
+  await desktop.click('#composer button');
+  for (const client of [p, desktop])
+    await client.getByText('Received: From Chrome — done.', { exact: true }).waitFor();
+  assert.equal(await p.inputValue('#composer textarea'), 'phone draft');
+  await desktop.fill('#composer textarea', 'desktop draft');
+  await p.fill('#composer textarea', 'From Pixel');
+  await p.click('#composer button');
+  await desktop.getByText('Received: From Pixel — done.', { exact: true }).waitFor();
+  assert.equal(await desktop.inputValue('#composer textarea'), 'desktop draft');
+  await a.type('/remote devices');
+  await a.expect(/1 · .*online/);
+  await a.expect(/2 · .*online/);
+  await desktop.fill('#composer textarea', 'draw the route');
+  await desktop.click('#composer button');
+  await p.locator('#draft code.language-mermaid').waitFor();
+  assert.equal(await p.locator('#draft iframe').count(), 0);
+  async function checkDiagram(client) {
+    const reply = client.locator('main article').filter({ hasText: 'const gate = 1;' });
+    await reply.locator('details[open] code').filter({ hasText: 'not a chart' }).waitFor();
+    await reply.frameLocator('iframe').locator('svg').waitFor();
+    assert.equal(await reply.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
+    assert.equal(await reply.locator('details:not([open]) code').count(), 1);
+    await reply.locator('pre > code.language-js').waitFor();
+    assert(await client.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await Promise.all([p, desktop].map(checkDiagram));
+  await p.screenshot({ path: root + '/shot.png' });
+  const uploads = [];
+  p.on('request', (r) => {
+    if (r.url().includes('/upload/')) uploads.push(r.url());
+  });
+  await p.locator('#cameraFile').setInputFiles(root + '/shot.png');
+  await p.locator('#attachment img').waitFor();
+  await p.click('#removePhoto');
+  assert(await p.isHidden('#attachment'));
+  await p.locator('#galleryFile').setInputFiles(root + '/shot.png');
+  await p.fill('#composer textarea', 'From my camera');
+  await p.click('#sessions');
+  await card('Rules').click();
+  assert(await p.isHidden('#attachment'));
+  await p.click('#sessions');
+  await card('Castle').click();
+  await p.locator('#attachment img').waitFor();
+  await p.screenshot({ path: '.superpowers/preview.png' });
+  assert.equal(uploads.length, 0);
+  await p.click('#composer button');
+  await desktop.getByText('Camera image received', { exact: true }).waitFor();
+  assert.equal(uploads.length, 1);
+  assert(await p.isHidden('#attachment'));
+  await p.locator('main article.user img').waitFor();
+  await desktop.evaluate(
+    async (data) => {
+      const dt = new DataTransfer();
+      dt.items.add(
+        new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], 'paste.png', {
+          type: 'image/png',
+        }),
+      );
+      document
+        .querySelector('#composer textarea')
+        .dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }),
+        );
+    },
+    readFileSync(root + '/shot.png').toString('base64'),
+  );
+  await desktop.locator('#attachment img').waitFor();
+  await desktop.fill('#composer textarea', '');
+  await desktop.click('#composer button');
+  await p.getByText('Photo without caption received', { exact: true }).waitFor();
+  await p.locator('main article.user img').last().click();
+  await p.locator('#imageViewer strong').evaluate((el) => (el.textContent = 'Long caption '.repeat(12)));
+  assert(
+    await p
+      .locator('#imageViewer button')
+      .evaluate(
+        (el) => getComputedStyle(el).whiteSpace === 'nowrap' && el.scrollWidth <= el.clientWidth,
+      ),
+  );
+  await p.click('#imageViewer button');
+  console.log(
+    'PASS private camera/gallery draft, remove, session isolation, explicit image + text and clipboard image-only delivery, narrow Close',
+  );
+  await a.type('Show the castle screenshot');
+  const shot = (client) => client.locator('main img[alt="Castle screenshot"]');
+  for (const client of [p, desktop]) {
+    // Images load on intersection. A prior preview click can leave the viewport above the new reply.
+    await client.getByRole('button', { name: 'Enlarge Castle screenshot' }).scrollIntoViewIfNeeded();
+    await shot(client).waitFor();
+    await client.getByRole('link', { name: 'Inspect castle' }).waitFor();
+    assert.equal(await client.locator('main a[href="https://example.org/room"]').count(), 1);
+    assert.equal(
+      await client
+        .locator(
+          'main a:not([href^="https://"]),main article.assistant img:not([alt="Castle screenshot"]) ',
+        )
+        .count(),
+      0,
+    );
+    assert.equal(await shot(client).evaluate((img) => img.naturalWidth), 390);
+    await shot(client).click();
+    await client.locator('#imageViewer[open] img').waitFor();
+    await client.locator('#imageViewer img').click();
+    await client.locator('#imageViewer img.zoomed').waitFor();
+    if (client === p) await p.screenshot({ path: '.superpowers/phone-image.png' });
+    await client.locator('#imageViewer button').click();
+  }
+  const path = await p.locator('main article.assistant .photo').getAttribute('data-source');
+  assert.equal(await api(path, null, false), 401);
+  assert.equal(
+    await api(path.replace(path.split('/')[2], await card('Rules').getAttribute('data-id'))),
+    404,
+  );
+  rmSync(root + '/shot.png');
+  // Simulate Wi-Fi silently dropping the roster stream. Compress just its watchdog.
+  await desktop.addInitScript(() => {
+    const fetch = window.fetch.bind(window),
+      timeout = window.setTimeout.bind(window);
+    let stall = true;
+    window.fetch = (url, ...args) => {
+      if (url === '/events' && stall) {
+        stall = false;
+        return Promise.resolve(
+          new Response(
+            new ReadableStream({
+              cancel() {
+                window.stallCancelled = true;
+              },
+            }),
+          ),
+        );
+      }
+      return fetch(url, ...args);
+    };
+    window.setTimeout = (fn, ms, ...args) =>
+      timeout(fn, ms === 50_000 && !window.stallCancelled ? 150 : ms, ...args);
+  });
+  await desktop.reload();
+  await desktop.waitForFunction(() => window.stallCancelled);
+  await checkDiagram(desktop);
+  assert.equal(await desktop.evaluate(() => sessionStorage.getItem('access')), second);
+  await shot(desktop).waitFor();
+  await desktop.locator('main article.user .photo').first().scrollIntoViewIfNeeded();
+  await desktop.locator('main article.user img').nth(1).waitFor();
+  assert.equal(await desktop.locator('main article.user img').count(), 2);
+  console.log(
+    'PASS shared image, enlarged view, authorized session scope, history without source file and HTTP links',
+  );
+  console.log('PASS silent browser stream recovers without a new PIN');
+  console.log(
+    'PASS inline Mermaid on phone, desktop and history with partial, malformed and ordinary code',
+  );
+  await desktop.getByText('private-0', { exact: true }).waitFor();
+  await b.type('/remote revoke 2');
+  await b.expect(/Revoked browser 2/);
+  await desktop.locator('#pin').waitFor();
+  assert.equal(await desktop.evaluate(() => sessionStorage.getItem('access')), null);
+  assert.equal(
+    (
+      await desktop.request.get(url + 'events', { headers: { authorization: 'Bearer ' + second } })
+    ).status(),
+    401,
+  );
+  await p.fill('#composer textarea', 'Still paired');
+  await p.click('#composer button');
+  await p.getByText('Received: Still paired — done.', { exact: true }).waitFor();
+  await p.click('#sessions');
+  assert.equal(await p.locator('.session').count(), 4);
+  await c.type('/remote pair');
+  const thirdPin = (await c.expect(/PIN: [0-9]{10}/)).slice(5);
+  await desktop.fill('#pin', thirdPin);
+  await desktop.click('#pair button[type=submit]');
+  await desktop.getByText('Browser 3', { exact: true }).waitFor();
+  await desktop.close();
+  await c.type('/remote devices');
+  await c.expect(/3 · .*offline/);
+  await c.type('/remote revoke 3');
+  await c.expect(/Revoked browser 3/);
+  await c.type('/remote status');
+  await c.expect(/connected · 4 sessions · paired · 1 browser ·/);
+  console.log(
+    'PASS two isolated browser profiles, live chat both ways, independent drafts, reload, revoke, re-pair, offline listing and four retained sessions',
+  );
+  if (launchTest) {
+    await d.type('/name Existing library#42');
+    await b.type('Offer the sample gap');
+    await p.locator('#work').getByText('Review brief').waitFor();
+    assert.equal(await api('/dispatch', '{}', false), 401);
+    assert.equal(
+      (
+        await p.request.post(url + 'dispatch', {
+          headers: {
+            origin: 'https://example.org',
+            authorization: 'Bearer ' + (await p.evaluate(() => sessionStorage.getItem('access'))),
+            'content-type': 'text/plain',
+          },
+          data: '{}',
+        })
+      ).status(),
+      403,
+    );
+    await p.getByRole('button', { name: 'Open existing · Existing library#42' }).click();
+    await p.getByText('private-3', { exact: true }).waitFor();
+    assert(!existsSync(root + '/worker.pid'));
+    await p.click('#sessions');
+    await p.getByText('Review brief').click();
+    await p.locator('#reviewDialog[open]').waitFor();
+    assert.match(await p.locator('#existingWarning').innerText(), /Existing library#42/);
+    const brief = await p.locator('#briefText').innerText();
+    assert.match(brief, /example\/library\/issues\/42/);
+    assert(!brief.includes('private-1'));
+    assert.equal(
+      await p.locator('#workdir').innerText(),
+      root + '/sample-workspace',
+      'never dispatch from the real workspace in a test',
+    );
+    await p.click('#cancelLaunch');
+    assert(!existsSync(root + '/worker.pid'));
+    await d.type('/name Web Client');
+    await card('Web Client').waitFor();
+    await p.getByText('Review brief').click();
+    await p.locator('#reviewDialog[open]').waitFor();
+    await p.screenshot({ path: '.superpowers/brief.png' });
+    await p.click('#confirmLaunch');
+    try {
+      await p.locator('.session').nth(4).waitFor({ timeout: 13000 });
+      await b.expect(/Fixture ready for consumer verification/);
+      await p.getByText('Fixture ready for consumer verification', { exact: true }).waitFor();
+      await card('library#42').waitFor();
+      await p
+        .getByText('Fixture finding: compare the two supplied terms', { exact: true })
+        .waitFor({ timeout: 10000 });
+      assert.deepEqual(starts, [brief]);
+      assert.match(await p.locator('#work').innerText(), /Inspecting the document preview/);
+      assert.match(execFileSync('xwininfo', ['-root', '-tree'], { encoding: 'utf8' }), /konsole/i);
+      await p.screenshot({ path: '.superpowers/active.png' });
+      console.log(
+        'PASS reviewed once, Konsole window, real Pi auto-join and exact kickoff, focus + finding + handoff to source',
+      );
+    } catch (e) {
+      console.error(
+        'worker log',
+        execFileSync(
+          'find',
+          [root + '/worker', '-name', '*.jsonl', '-exec', 'tail', '-c', '1500', '{}', ';'],
+          { encoding: 'utf8' },
+        ),
+      );
+      console.error(
+        'board',
+        await p.locator('#work').innerText(),
+        starts.length,
+        'starts, worker pid?',
+        existsSync(root + '/worker.pid'),
+      );
+      throw e;
+    } finally {
+      if (existsSync(root + '/worker.pid')) {
+        const pid = Number(readFileSync(root + '/worker.pid', 'utf8'));
+        if (pid > 1) {
+          try {
+            process.kill(pid, 'SIGTERM');
+          } catch {}
+        }
+      }
+    }
+    await card('library#42').waitFor({ state: 'hidden' });
+  }
+  await c.type('/waitprobe');
+  await card('Waiting').waitFor();
+  const waitId = await card('Waiting').getAttribute('data-id');
+  assert.equal(await api('/send/' + waitId, 'no'), 409);
+  await p.screenshot({ path: '.superpowers/dashboard.png' });
+  c.esc();
+  await card('Waiting').waitFor({ state: 'hidden' });
+  const bId = await card('Rules').getAttribute('data-id');
+  assert.equal(await api('/artifact/' + bId, null, false), 401);
+  assert.equal(await api('/send/' + bId, 'no', false), 401);
+  const token = await p.evaluate(() => sessionStorage.getItem('access'));
+  assert.equal(
+    (
+      await p.request.post(url + 'send/' + bId, {
+        headers: {
+          origin: 'https://example.org',
+          authorization: 'Bearer ' + token,
+          'content-type': 'text/plain',
+        },
+        data: 'no',
+      })
+    ).status(),
+    403,
+  );
+  assert.equal(await api('/send/' + bId, 'x'.repeat(16001)), 413);
+  await card('Rules').click();
+  await p.getByText('private-1', { exact: true }).waitFor();
+  assert(!/private-[023]/.test(await p.locator('main').innerText()));
+  await p.fill('textarea', 'check activity');
+  await p.click('#composer button');
+  await p.locator('#draft').getByText('Received: check activity').waitFor();
+  await b.expect(/check activity/);
+  await p.click('#sessions');
+  await card('Working').waitFor();
+  await card('Rules').click();
+  await p.getByText('Received: check activity — done.').waitFor();
+  const long = Array.from({ length: 80 }, (_, i) => 'paragraph ' + i).join('\n\n');
+  await p.fill('textarea', long);
+  await p.click('#composer button');
+  await p.locator('main').getByText('paragraph 79 — done.').waitFor();
+  await p.fill('textarea', 'draft for Rules');
+  await p.evaluate(() => scrollTo(0, 420));
+  await p.click('#sessions');
+  await card('Web Client').click();
+  await p.getByText('private-3', { exact: true }).waitFor();
+  assert.equal(await p.inputValue('textarea'), '');
+  await p.fill('textarea', 'web draft');
+  await p.click('#sessions');
+  await card('Rules').click();
+  await p.getByText('private-1', { exact: true }).waitFor();
+  assert.equal(await p.inputValue('textarea'), 'draft for Rules');
+  assert(Math.abs((await p.evaluate(() => scrollY)) - 420) < 4);
+  console.log('PASS waiting, streaming, working, isolated transcripts, drafts and scroll');
+  const first = await save(
+    b.id,
+    'new',
+    '# First page\n\n[Studio](https://example.org/studio)\n\n```mermaid\nflowchart TD\n A[Rules] --> B[Phone]\n```',
+    'Initial',
+  );
+  await p.click('#openArtifact');
+  await p.frameLocator('iframe').locator('svg').waitFor();
+  await p.locator('#openMap').waitFor();
+  const { publish } = await import('./shape.mjs');
+
+  const html = readFileSync('examples/preview.html', 'utf8');
+  const v1 = await publish(b.id, 'new', html, 'Preview walkthrough');
+  assert.equal(await api('/map/' + bId, null, false), 401);
+  await p.click('#openMap');
+  await p.locator('[data-panel="preview"]').click();
+  await p.locator('.shape [data-anchor="document"]').click();
+  await p.locator('#neighbors button').filter({ hasText: 'Reader' }).click();
+  assert.match(await p.innerText('#selection'), /Document.*Reader/s);
+  assert.equal(await p.locator('.shape .lit').count(), 3);
+  assert(
+    await p.locator('.shape').evaluate((el) => el.getBoundingClientRect().width <= innerWidth),
+    'map fits the phone viewport',
+  );
+  assert(
+    Number(
+      await p
+        .locator('.shape .dim')
+        .first()
+        .evaluate((el) => getComputedStyle(el).opacity),
+    ) < 0.5,
+    'unrelated boxes actually dim',
+  );
+  await p.locator('#drawing').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  await p.screenshot({ path: '.superpowers/focused.png' });
+  assert.equal(await p.locator('main article.user').count(), launchTest ? 4 : 3);
+  await p.fill('#question', 'Why does this go through here?');
+  await p.screenshot({ path: '.superpowers/selection.png' });
+  await p.click('#askPoint');
+  await p
+    .locator('main article.assistant')
+    .last()
+    .getByText(/Why does this go through here/)
+    .waitFor();
+  const answer = await p.locator('main article.assistant').last().innerText();
+  for (const term of [v1, 'Document', 'Reader', 'preview', 'Why does this go through here?'])
+    assert(answer.includes(term), term);
+  assert.equal(await p.inputValue('textarea:first-of-type >> nth=0'), 'draft for Rules');
+  const v2 = await publish(b.id, v1, html, 'Review map');
+  await p.locator('.pointRef').last().click();
+  await p.getByText(/Revision 1 · Earlier/).waitFor();
+  assert(await p.isDisabled('#decidePoint'));
+  const payload = JSON.stringify({
+    panel: 'preview',
+    anchor: 'document--reader',
+    kind: 'decision',
+    text: 'Do not apply this',
+  });
+  assert.equal(await api('/point/' + bId + '/' + v1, payload), 409);
+  assert.equal(await api('/point/' + waitId + '/' + v1, payload), 404);
+  assert.equal(
+    await api('/point/' + bId + '/' + v2, payload.replace('document--reader', 'unknown')),
+    404,
+  );
+  await p.click('#latest');
+  await p.getByText(/Revision 2 · Current/).waitFor();
+  await p.locator('[data-panel="preview"]').click();
+  await p.locator('.shape [data-anchor="document--reader"]').click();
+  await p.fill('#question', 'Keep the shared standing.');
+  await p.click('#decidePoint');
+  await p
+    .locator('main article.assistant')
+    .last()
+    .getByText(/Keep the shared standing/)
+    .waitFor();
+  await p.click('#sessions');
+  await card('Web Client').click();
+  await p.getByText('private-3', { exact: true }).waitFor();
+  assert(!/shared standing|Why does this/.test(await p.locator('main').innerText()));
+  await p.click('#sessions');
+  await card('Rules').click();
+  await p.locator('.pointRef').last().click();
+  await p
+    .getByText('Keep the shared standing.', { exact: true })
+    .filter({ visible: true })
+    .first()
+    .waitFor();
+  await p.click('#openPage');
+  await p.frameLocator('iframe').locator('svg').waitFor();
+  console.log(
+    'PASS linked selection, exact revision in Pi response, stale/foreign rejection, decision and chat return',
+  );
+  await save(b.id, first, '# Second page', 'Revise');
+  await p.getByText('Second page').waitFor({ timeout: 8000 });
+  await p.click('#revisions');
+  await p.getByText('Initial', { exact: false }).click();
+  await p.getByText('First page').waitFor();
+  assert.equal(
+    await p.locator('#document a').first().getAttribute('href'),
+    'https://example.org/studio',
+  );
+  await p.click('#sessions');
+  await card('Castle').click();
+  await p.click('#openArtifact');
+  await p.getByText('No document yet').waitFor();
+  assert(!(await p.locator('#document').innerText()));
+  console.log('PASS page isolation, diagram and revisions');
+  await a.type('Only one guard joins the game');
+  await a.expect(/Fixture artifacts ready/);
+  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, tools: [] });
+  assert.equal(pagePrompts[1].guided, true);
+  assert.deepEqual(pagePrompts[1].tools.sort(), pageCalls.map(([name]) => name).sort());
+  await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
+  await p.click('#openMap');
+  await p.locator('.shape [data-anchor="guard--game"]').click();
+  await p.getByText('Patrol and play', { exact: true }).waitFor();
+  await p.fill('#question', 'Which guard?');
+  await p.screenshot({ path: '.superpowers/native-map.png' });
+  await a.type('The guard returns after play');
+  await a.expect(/Fixture map revised/);
+  await p.getByText(/New revision available/).waitFor();
+  assert.equal(await p.inputValue('#question'), 'Which guard?');
+  assert.equal(await p.innerText('#mapTitle'), 'Patrol and play');
+  await p.click('#latest');
+  await p.getByText('Return to patrol', { exact: true }).waitFor();
+  console.log(
+    'PASS connected-only page guidance, native tools, selectable map and in-progress question on revision change',
+  );
+  // The Pi clone copies its branch but gets a new session ID. Enrollment must still be explicit.
+  a.reset();
+  await a.type('/clone');
+  await card('Rules').waitFor();
+  await sleep(1500);
+  assert.equal(await p.locator('.session').count(), 3);
+  await a.type('/probe');
+  const cloneId = (await a.expect(/SESSION=[a-f0-9-]+/)).slice(8);
+  assert.notEqual(cloneId, a.id);
+  await a.type('/join');
+  await a.expect(/Joined Companion dashboard/);
+  await card('Castle').click();
+  await p.click('#openArtifact');
+  await p.locator('#document').getByText('Two guards').waitFor();
+  await p.click('#openMap');
+  await p.getByText('Return to patrol', { exact: true }).waitFor();
+  await p.locator('.shape [data-anchor="guard--game"]').click();
+  console.log(
+    'PASS real Pi /clone stays private until /join then restores Page and current selectable Shape Map',
+  );
+  a.child.stdin.write('\x03');
+  await sleep(150);
+  a.child.stdin.write('\x03');
+  await card('Rules').waitFor();
+  assert.equal(await p.locator('.session').count(), 3);
+  await sleep(650);
+  assert.notEqual(a.child.exitCode, null, 'first Pi process exited');
+  await card('Rules').click();
+  await p.fill('textarea', 'survived');
+  await p.click('#composer button');
+  await p.getByText('Received: survived — done.').waitFor();
+  await b.type('/new');
+  await card('Web Client').waitFor();
+  assert.equal(await api('/send/' + bId, 'not delivered'), 410);
+  assert.equal(await api('/artifact/' + bId), 410);
+  await p.reload();
+  await card('Web Client').waitFor();
+  assert.equal(await p.locator('.session').count(), 2);
+  await p.screenshot({ path: root + '/shot.png' });
+  await d.type('Show the castle screenshot');
+  await d.expect(/Inspect castle/);
+  await card('Web Client').click();
+  await p.getByText('private-3', { exact: true }).waitFor();
+  await p.locator('#cameraFile').setInputFiles(root + '/shot.png');
+  await p.locator('#attachment img').waitFor();
+  await p.fill('#composer textarea', 'From my camera after restart');
+  await p.click('#composer button');
+  await p
+    .getByText('Camera image received', { exact: true })
+    .waitFor()
+    .catch(async (error) => {
+      console.error(
+        'Delivery:',
+        await p.innerText('#result'),
+        'images:',
+        await p.locator('main article.user .photo').count(),
+        'last:',
+        (await p.locator('main article').last().innerText()).slice(0, 150),
+      );
+      throw error;
+    });
+  await p.click('#sessions');
+  rmSync(root + '/shot.png');
+  c.reset();
+  d.reset();
+  await c.type('/remote shutdown');
+  await sleep(1600);
+  await assert.rejects(p.request.get(url));
+  await c.type('/remote status');
+  await c.expect(/waiting for Companion/);
+  await d.type('/remote connect 127.0.0.1');
+  const resumedPin = (await d.expect(/PIN: [0-9]{10}/)).slice(5);
+  await c.expect(/Rejoined Companion/);
+  await p.goto(url);
+  await p.fill('#pin', resumedPin);
+  await p.click('#pair button[type=submit]');
+  await p.locator('.session').nth(1).waitFor();
+  assert.equal(await p.locator('.session').count(), 2);
+  await p.locator('.session').filter({ hasText: 'Web Client' }).click();
+  await p.getByText('private-3', { exact: true }).waitFor();
+  await shot(p).waitFor();
+  await p.locator('main article.user img[alt="From my camera after restart"]').waitFor();
+  console.log('PASS Pi branch restores both directions after hub restart and file deletion');
+  c.reset();
+  await c.type('/reload');
+  await c.expect(/Rejoined Companion/);
+  // Kill only our isolated fixture, identified by its private lock AND installation path.
+  const pid = Number(
+    execFileSync('fuser', [root + '/pi-companion/hub.sock.lock'], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    }).trim(),
+  );
+  assert(Number.isSafeInteger(pid) && pid > 1);
+  assert(
+    readFileSync(`/proc/${pid}/cmdline`, 'utf8')
+      .split('\0')
+      .includes(packagePath + '/hub.mjs'),
+  );
+  c.reset();
+  d.reset();
+  process.kill(pid, 'SIGKILL');
+  await d.expect(/Companion offline/);
+  await sleep(1200);
+  await assert.rejects(p.request.get(url));
+  await c.type('/remote connect 127.0.0.1');
+  await c.expect(/PIN: [0-9]{10}/);
+  await d.expect(/Rejoined Companion/);
+  console.log('PASS same-session reload and crash recovery without spawning a listener');
+  await c.type('/remote disconnect');
+  d.reset();
+  await d.type('/remote shutdown');
+  await sleep(800);
+  await d.type('/remote connect 127.0.0.1');
+  await d.expect(/PIN: [0-9]{10}/);
+  await sleep(2200);
+  await d.type('/remote status');
+  await d.expect(/connected · 1 session ·/);
+  console.log(
+    'PASS explicit restart restores enrolled sessions and history, not switched or disconnected terminals',
+  );
+  await c.type('desktop still here');
+  await c.expect(/Received: desktop still here/);
+  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, tools: [] });
+  await d.type('/remote disconnect');
+  await sleep(800);
+  await assert.rejects(p.request.get(url));
+  assert.deepEqual(errors, []);
+  piPackage(root + '/0', 'remove');
+  assert(!execFileSync('pi', ['list'], { env, encoding: 'utf8' }).includes(packagePath));
+  console.log('PASS package removal');
+  console.log('PASS first departure, stale routes, session switch, tab reload, final shutdown');
+} finally {
+  for (const c of children) if (!c.stdin.destroyed) c.stdin.write('\x03');
+  await sleep(150);
+  for (const c of children) if (!c.stdin.destroyed) c.stdin.write('\x03');
+  await browser?.close();
+  model.close();
+  await sleep(700);
+  for (const c of children) c.kill();
+  rmSync(root, { recursive: true, force: true });
+}

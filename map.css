@@ -1,0 +1,220 @@
+#modes,
+#panels,
+#mapTools,
+#neighbors,
+#pointActions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+#modes {
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 12px;
+}
+#workspace :is(#modes, #panels, #neighbors, #allPoints, #mapTools) button,
+.pointRef,
+#decidePoint {
+  color: var(--mint);
+  background: #182a33;
+  border: 1px solid #34505a;
+  border-radius: 9px;
+  padding: 8px 11px;
+  font: 500 14px/1.45 system-ui;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#workspace button[aria-pressed='true'] {
+  color: #112927 !important;
+  background: var(--mint) !important;
+}
+#workspace:has(#shapeMap:not([hidden])) {
+  max-width: 1250px;
+}
+#panels button {
+  font: 600 12px system-ui !important;
+  letter-spacing: 0.025em;
+}
+#panels {
+  gap: 6px;
+}
+#mapTitle {
+  margin-bottom: 10px;
+}
+#intro,
+#sources {
+  color: var(--dim);
+  max-width: 760px;
+}
+#sources {
+  display: block;
+  margin: 20px 0 48px;
+}
+#panelTitle {
+  margin-top: 18px;
+}
+#drawing {
+  overflow: auto;
+  overscroll-behavior-x: contain;
+  max-width: 100%;
+  scrollbar-color: #476574 transparent;
+}
+.shape {
+  display: block;
+  width: 100%;
+  height: auto;
+  font:
+    13px 'DejaVu Sans Mono',
+    monospace;
+}
+.actual .shape {
+  width: 1200px;
+}
+.shape .layer,
+.shape .heading {
+  font-weight: 600;
+}
+.shape .layer {
+  font: 600 13px system-ui;
+  letter-spacing: 1.5px;
+}
+.shape .path {
+  font-size: 11.5px;
+}
+.shape .heading {
+  font-size: 14px;
+}
+.shape .value,
+.shape .field {
+  font-size: 12px;
+}
+.shape .edge {
+  font-size: 10.5px;
+}
+.shape .flag {
+  font-size: 11px;
+  font-weight: bold;
+}
+.shape [data-anchor] {
+  cursor: pointer;
+  outline: none;
+}
+.shape .dim {
+  opacity: 0.21;
+}
+.shape .hit {
+  stroke: transparent;
+  stroke-width: 24;
+  stroke-dasharray: none;
+  pointer-events: stroke;
+}
+.shape .nodeGroup:is(.picked, :focus-visible, :hover) > rect,
+.shape .nodeGroup.lit > rect {
+  stroke: #eafff9;
+  stroke-width: 3;
+}
+.shape .edgeGroup:is(.picked, :focus-visible, :hover, .lit) > path:not(.hit) {
+  stroke-width: 5;
+}
+.shape .picked > rect {
+  fill: #17423f;
+}
+#pointPanel {
+  padding: 15px;
+  border-radius: 12px;
+  border: 1px solid #3a595f;
+  background: #14262e;
+  margin: 16px 0;
+}
+#selection {
+  font-weight: 600;
+  line-height: 1.45;
+  color: #e4f7f3;
+}
+#neighbors:empty,
+#threads:empty {
+  display: none;
+}
+#target {
+  font: 13px/1.6 monospace;
+  color: var(--mint);
+}
+#contextInfo {
+  white-space: pre-line;
+  line-height: 1.65;
+}
+#pointPanel details {
+  margin: 8px 0;
+}
+#question {
+  width: 100%;
+  max-height: 28vh;
+}
+#pointActions {
+  margin: 7px 0 0;
+}
+#pointActions button {
+  min-height: 44px;
+  font-size: 14px;
+}
+#threads > div {
+  margin-top: 12px;
+  border-top: 1px solid #365258;
+  color: #9edcca;
+  padding-top: 10px;
+}
+#threads p {
+  color: #e7f3ef;
+  white-space: pre-wrap;
+}
+#allPoints button {
+  width: 100%;
+  display: block;
+  margin: 6px 0;
+}
+#notes p {
+  padding-left: 12px;
+  border-left: 2px solid #ff9886;
+  margin-top: 20px;
+}
+.pointRef {
+  display: block;
+  width: 100%;
+  margin: 9px 0;
+}
+article.user p {
+  white-space: pre-wrap;
+}
+@media (max-width: 600px) {
+  #mapTitle {
+    font-size: 23px;
+  }
+  #drawing {
+    margin-inline: -4px;
+  }
+  #workspace {
+    padding: 12px;
+  }
+  #pointPanel {
+    padding: 12px;
+  }
+  #panels {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  #panels button {
+    padding: 9px 6px !important;
+    text-align: center !important;
+  }
+  #intro {
+    font-size: 15px;
+  }
+  #workspace #neighbors button {
+    font-size: 13px;
+    width: 100%;
+  }
+  .shape .hit {
+    stroke-width: 42;
+  }
+}

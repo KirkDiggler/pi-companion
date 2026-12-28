@@ -1,0 +1,503 @@
+'use strict';
+const $ = (query) => document.querySelector(query);
+const md = window.markdownit({ html: false, linkify: true }).disable('image');
+md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+md.validateLink = (href) => /^https?:\/\//i.test(href);
+md.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
+  tokens[i].attrSet('target', '_blank');
+  tokens[i].attrSet('rel', 'noopener noreferrer');
+  return renderer.renderToken(tokens, i, options);
+};
+const viewer = $('#imageViewer');
+viewer.querySelector('button').onclick = () => viewer.close();
+viewer.querySelector('img').onclick = (e) => e.target.classList.toggle('zoomed');
+viewer.onclose = () => {
+  const img = viewer.querySelector('img');
+  img.classList.remove('zoomed');
+  img.removeAttribute('src');
+};
+const images = new Map();
+function clearImages() {
+  if (viewer.open) viewer.close();
+  for (const [button, url] of images) {
+    observer.unobserve(button);
+    if (url) URL.revokeObjectURL(url);
+  }
+  images.clear();
+}
+const observer = new IntersectionObserver(
+  (entries) => {
+    for (const { target, isIntersecting } of entries)
+      if (isIntersecting && images.has(target)) {
+        observer.unobserve(target);
+        loadImage(target);
+      }
+  },
+  { rootMargin: '600px' },
+);
+async function loadImage(button) {
+  try {
+    const res = await fetch(button.dataset.source, { headers: headers() });
+    if (!res.ok) throw Error();
+    const blob = await res.blob();
+    if (!images.has(button)) return;
+    const img = new Image();
+    img.alt = button.dataset.caption;
+    img.src = URL.createObjectURL(blob);
+    images.set(button, img.src);
+    await img.decode();
+    if (!images.has(button)) return;
+    const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
+    button.replaceChildren(img);
+    button.disabled = false;
+    button.onclick = () => {
+      const full = viewer.querySelector('img');
+      full.src = img.src;
+      full.alt = img.alt;
+      viewer.querySelector('strong').textContent = img.alt;
+      viewer.showModal();
+    };
+    if (follow && !$('#live').hidden) window.scrollTo(0, document.body.scrollHeight);
+  } catch {
+    button.textContent = 'Image unavailable';
+  }
+}
+function render(line, complete = true) {
+  const article = document.createElement('article');
+  article.className = line.role;
+  article.dataset.who = line.role === 'user' ? 'You' : 'Pi';
+  if (line.image) {
+    const button = document.createElement('button'),
+      caption = document.createElement('small');
+    button.className = 'photo';
+    button.type = 'button';
+    button.disabled = true;
+    button.textContent = 'Loading image…';
+    button.dataset.source = `/image/${active}/${line.image}`;
+    button.dataset.caption = line.text || 'Photo';
+    button.setAttribute('aria-label', 'Enlarge ' + button.dataset.caption);
+    caption.textContent = button.dataset.caption;
+    article.append(button, caption);
+    images.set(button, null);
+    observer.observe(button);
+    return article;
+  }
+  const ref = mapReference(line);
+  if (ref) {
+    const button = document.createElement('button');
+    button.className = 'pointRef';
+    button.textContent = ref.kind + ' · ' + ref.name + ' · ' + ref.revision.slice(0, 7);
+    button.onclick = () =>
+      (location.hash = active + '/map/' + ref.revision + '/' + ref.panel + '/' + ref.anchor);
+    const body = document.createElement('p');
+    body.textContent = ref.body;
+    article.append(button, body);
+    return article;
+  }
+  try {
+    article.innerHTML = md.render(line.text);
+    if (complete) renderDiagrams(article);
+  } catch {
+    article.textContent = line.text;
+  }
+  return article;
+}
+const views = new Map();
+let roster = [],
+  active = '',
+  connected = false,
+  loaded = false,
+  chatStream,
+  waiting = false;
+function headers() {
+  return { Authorization: 'Bearer ' + sessionStorage.getItem('access') };
+}
+let nextActivity = 0;
+function activity(event) {
+  if (!event.isTrusted || !connected || document.hidden || Date.now() < nextActivity) return;
+  nextActivity = Date.now() + 60_000;
+  fetch('/activity', {
+    method: 'POST',
+    headers: { ...headers(), 'Content-Type': 'text/plain' },
+    body: '',
+  })
+    .then((response) => {
+      if (response.status === 401) unpair();
+    })
+    .catch(() => {
+      nextActivity = 0;
+    });
+}
+for (const type of ['pointerdown', 'keydown', 'wheel', 'touchmove'])
+  window.addEventListener(type, activity, { passive: true, capture: true });
+function selected() {
+  return roster.find((s) => s.id === active);
+}
+function controls() {
+  const current = selected();
+  pointControls();
+  $('#composer button').disabled =
+    !connected || !current || !loaded || waiting || current.waiting || views.get(active)?.sending;
+  $('#composer button').textContent = current?.running ? 'Follow up' : 'Send';
+  $('#status').textContent = !connected
+    ? 'Disconnected'
+    : !active
+      ? 'Paired'
+      : !current || !loaded
+        ? 'Connecting…'
+        : current.waiting
+          ? 'Waiting'
+          : current.running
+            ? 'Working'
+            : 'Ready';
+}
+function paintRoster() {
+  const count = roster.filter((s) => s.waiting).length;
+  $('#counts').textContent = `${roster.length} connected · ${count} waiting at terminal`;
+  const ordered = [...roster].sort((a, b) => Number(b.waiting) - Number(a.waiting));
+  $('#cards').replaceChildren(
+    ...ordered.map((s) => {
+      const card = document.createElement('button');
+      card.dataset.id = s.id;
+      card.className = 'session ' + (s.waiting ? 'waiting' : s.running ? 'working' : 'ready');
+      const label = document.createElement('span');
+      label.textContent = s.name;
+      if (roster.filter((other) => other.name === s.name).length > 1) {
+        const suffix = document.createElement('em');
+        suffix.textContent = s.id.slice(0, 6);
+        label.append(suffix);
+      }
+      const status = document.createElement('small');
+      status.textContent = s.waiting
+        ? 'Waiting at terminal'
+        : s.running
+          ? ['Working', ...s.tools].join(' · ')
+          : 'Ready';
+      if (views.get(s.id)?.text || views.get(s.id)?.photo) status.textContent += ' · Draft';
+      label.append(status);
+      card.append(document.createElement('i'), label);
+      card.onclick = () => {
+        location.hash = s.id;
+      };
+      card.disabled = !connected;
+      return card;
+    }),
+  );
+  const item = selected();
+  $('#title').textContent = item?.name || 'Pi Companion';
+  $('#title').title = item?.name || '';
+  $('#origin').textContent = item ? 'Session · ' + item.name : '';
+  controls();
+}
+function transcript(data) {
+  const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
+  if (data.history) {
+    clearImages();
+    $('main').replaceChildren(...data.history.map((line) => render(line)));
+  }
+  if (data.append) $('main').append(render(data.append));
+  $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
+  if (data.history || data.append) updateThreads(data);
+  loaded = true;
+  waiting = data.waiting;
+  controls();
+  if (!$('#live').hidden) {
+    const view = views.get(active);
+    if (data.history) window.scrollTo(0, view.position ?? document.body.scrollHeight);
+    else if (follow) window.scrollTo(0, document.body.scrollHeight);
+  }
+}
+function unpair() {
+  clearImages();
+  sessionStorage.removeItem('access');
+  location.replace('/');
+}
+async function stream(id, signal) {
+  try {
+    const response = await fetch(id ? '/events/' + id : '/events', { headers: headers(), signal });
+    if (response.status === 401) return unpair();
+    if (!response.ok) throw Error();
+    if (!id) $('#device').textContent = 'Browser ' + response.headers.get('X-Companion-Device');
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    for (;;) {
+      // A Wi-Fi change can leave a silent TCP stream rather than an EOF.
+      const timeout = setTimeout(() => reader.cancel().catch(() => {}), 50_000);
+      const { value, done } = await reader.read().finally(() => clearTimeout(timeout));
+      if (done || signal.aborted) return;
+      const lines = (pending + value).split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        const data = JSON.parse(line);
+        if (!data) continue;
+        if (data.revoked) return unpair();
+        if (data.grant) {
+          $('#grant').hidden = false;
+          continue;
+        }
+        if (id) {
+          if (data.artifactChanged) {
+            if (id === active) artifactChanged(data.artifactChanged);
+            continue;
+          }
+          transcript(data);
+          continue;
+        }
+        const reconnect = !connected;
+        connected = true;
+        roster = data.sessions;
+        $('#build').textContent = data.version;
+        drawBoard(data.work || []);
+        if (reconnect || (active && !selected())) navigate();
+        for (const key of views.keys()) if (!roster.some((s) => s.id === key)) views.delete(key);
+        paintRoster();
+      }
+    }
+  } catch {
+  } finally {
+    if (!signal.aborted && sessionStorage.getItem('access')) {
+      if (id) loaded = false;
+      else {
+        connected = false;
+        paintRoster();
+      }
+      controls();
+      setTimeout(() => {
+        if (!signal.aborted) stream(id, signal);
+      }, 2400);
+    }
+  }
+}
+function navigate() {
+  if (!connected) return;
+  const [, id = '', section, revision, panel, anchor] =
+    location.hash.match(
+      /^#([a-f0-9-]{36})(?:\/(page|map)(?:\/([a-f0-9]{40})(?:\/([a-zA-Z0-9_]+)\/([a-zA-Z0-9_-]+))?)?)?$/,
+    ) || [];
+  const next = roster.some((s) => s.id === id) ? id : '';
+  if (id && !next) {
+    history.replaceState(null, '', '/');
+    $('#notice').textContent = 'Session disconnected. Choose another session.';
+  } else if (next) $('#notice').textContent = '';
+  const changed = active !== next;
+  if (active && !$('#live').hidden) views.get(active).position = scrollY;
+  if (changed) {
+    clearImages();
+    chatStream?.abort();
+    loaded = waiting = false;
+    active = next;
+    $('main').replaceChildren();
+    $('#draft').replaceChildren();
+    if (active && !views.has(active)) views.set(active, { text: '', result: '' });
+    const view = views.get(active);
+    $('textarea').value = view?.text || '';
+    showAttachment();
+    $('#result').textContent = view?.result || '';
+  }
+  $('#pair').hidden = true;
+  $('#dashboard').hidden = !!active;
+  $('#sessions').hidden = !active;
+  $('#openArtifact').hidden = !active || !!section;
+  $('#live').hidden = !active || !!section;
+  showPage(active, section, revision, changed, panel, anchor);
+  paintRoster();
+  if (active && changed) {
+    chatStream = new AbortController();
+    stream(active, chatStream.signal);
+  }
+  if (active && !section) {
+    resizeDraft();
+    window.scrollTo(0, views.get(active).position ?? document.body.scrollHeight);
+  } else window.scrollTo(0, 0);
+}
+function resizeDraft() {
+  const input = $('textarea');
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight + 3 + 'px';
+}
+$('textarea').oninput = () => {
+  if (active) views.get(active).text = $('textarea').value;
+  resizeDraft();
+};
+let previewURL;
+function showAttachment() {
+  const view = views.get(active),
+    file = view?.photo;
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  const img = $('#attachment img');
+  img.removeAttribute('src');
+  $('#attachment').hidden = !file;
+  if (file) {
+    previewURL = URL.createObjectURL(file);
+    img.src = previewURL;
+  }
+  for (const input of document.querySelectorAll('#composer input,#removePhoto'))
+    input.disabled = !!view?.sending;
+}
+function attach(file) {
+  const view = views.get(active);
+  if (!view || view.sending) return;
+  view.photo = undefined;
+  view.result = '';
+  if (file) {
+    if (
+      !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ||
+      !file.size ||
+      file.size > 12 * 1024 * 1024
+    )
+      view.result = 'Choose a PNG, JPEG or WebP up to 12 MiB.';
+    else view.photo = file;
+  }
+  $('#result').textContent = view.result;
+  showAttachment();
+}
+for (const input of document.querySelectorAll('#composer input[type=file]')) {
+  let target;
+  input.onclick = () => {
+    target = active;
+  };
+  input.onchange = () => {
+    if (input.files[0] && (!target || target === active)) attach(input.files[0]);
+    input.value = '';
+    target = undefined;
+  };
+}
+$('#removePhoto').onclick = () => attach();
+$('#composer textarea').onpaste = (e) => {
+  const photo = [...e.clipboardData.files].find((file) => file.type.startsWith('image/'));
+  if (photo) {
+    e.preventDefault();
+    attach(photo);
+  }
+};
+$('#composer').onsubmit = async (e) => {
+  e.preventDefault();
+  const id = active,
+    view = views.get(id),
+    body = $('textarea').value,
+    photo = view?.photo;
+  if (!view || (!body.trim() && !photo) || $('#composer button').disabled) return;
+  view.sending = true;
+  controls();
+  let payload = body;
+  if (photo) {
+    payload = new FormData();
+    payload.append('photo', photo, 'image');
+    payload.append('text', body);
+    showAttachment();
+    $('#result').textContent = 'Sending photo…';
+  }
+  try {
+    const r = await fetch((photo ? '/upload/' : '/send/') + id, {
+      method: 'POST',
+      headers: photo ? headers() : { ...headers(), 'Content-Type': 'text/plain' },
+      body: payload,
+    });
+    view.result = await r.text();
+    if (r.ok && view.photo === photo) view.photo = undefined;
+    if (r.ok && view.text === body) {
+      view.text = '';
+      view.position = undefined;
+    }
+  } catch {
+    view.result = 'Delivery uncertain. Check Pi before retrying.';
+  } finally {
+    view.sending = false;
+    if (id === active) {
+      if (photo) showAttachment();
+      $('#result').textContent = view.result;
+      $('textarea').value = view.text;
+      resizeDraft();
+      if (!view.text && !$('#live').hidden) window.scrollTo(0, document.body.scrollHeight);
+      controls();
+    }
+  }
+};
+const pairSubmit = $('#pair button[type=submit]');
+function enterDashboard(token) {
+  sessionStorage.setItem('access', token);
+  $('#pair').hidden = true;
+  stream('', new AbortController().signal);
+}
+async function passkey(kind) {
+  const registering = kind === 'register';
+  const button = registering ? $('#createPasskey') : $('#unlock');
+  const output = registering ? $('#keyResult') : $('#pair output');
+  async function post(step, body = '') {
+    const response = await fetch(`/passkey/${kind}/${step}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain', ...(registering ? headers() : {}) },
+      body,
+    });
+    if (!response.ok) throw Error();
+    return response;
+  }
+  button.disabled = true;
+  pairSubmit.disabled = true;
+  output.textContent = '';
+  try {
+    const optionsJSON = await (await post('begin')).json();
+    const api = window.SimpleWebAuthnBrowser;
+    const result = registering
+      ? await api.startRegistration({ optionsJSON })
+      : await api.startAuthentication({ optionsJSON });
+    const response = await post('finish', JSON.stringify(result));
+    if (registering) {
+      $('#grant').hidden = true;
+      output.textContent = 'Passkey saved.';
+    } else enterDashboard(await response.text());
+  } catch {
+    output.textContent = registering
+      ? 'Could not save passkey. Check the desktop grant and try again.'
+      : 'Could not unlock. Retry or pair from your desktop.';
+  } finally {
+    button.disabled = false;
+    pairSubmit.disabled = false;
+  }
+}
+$('#unlock').hidden = !window.SimpleWebAuthnBrowser;
+$('#unlock').onclick = () => passkey('unlock');
+$('#createPasskey').onclick = () => passkey('register');
+$('#pair').onsubmit = async (e) => {
+  e.preventDefault();
+  pairSubmit.disabled = true;
+  $('#unlock').disabled = true;
+  const body = $('#pin').value;
+  $('#pin').value = '';
+  try {
+    const r = await fetch('/pair', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
+    if (!r.ok) {
+      $('#pair output').textContent = await r.text();
+      return;
+    }
+    enterDashboard(await r.text());
+  } catch {
+    $('#pair output').textContent = 'Pairing unavailable. Check the terminal.';
+  } finally {
+    pairSubmit.disabled = false;
+    $('#unlock').disabled = false;
+  }
+};
+// Native fragment jumps (including #sessions) run before hashchange. Save the view first.
+$('#sessions').onclick = () => {
+  history.pushState(null, '', '/');
+  navigate();
+};
+$('#openArtifact').onclick = () => (location.hash = active + '/page');
+$('#backChat').onclick = () => (location.hash = active);
+$('#latest').onclick = () => {
+  const latest = '#' + active + '/' + mode;
+  if (location.hash === latest) navigate();
+  else location.hash = latest;
+};
+$('#openPage').onclick = () => (location.hash = active + '/page');
+$('#openMap').onclick = () => (location.hash = active + '/map');
+history.scrollRestoration = 'manual';
+window.addEventListener('hashchange', navigate);
+window.addEventListener('DOMContentLoaded', () => {
+  pairSubmit.disabled = false;
+  if (sessionStorage.getItem('access')) {
+    $('#pair').hidden = true;
+    stream('', new AbortController().signal);
+  }
+});

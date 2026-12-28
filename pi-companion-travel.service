@@ -1,0 +1,16 @@
+[Unit]
+Description=Pi Companion private travel dashboard
+ConditionPathExists=%h/.local/share/pi-companion/travel.enabled
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+UMask=0077
+ExecStart=/usr/bin/bash %h/.local/share/pi-companion/app/travel.sh run
+Restart=on-failure
+RestartSec=10s
+# Pi terminals launched by the operator must survive a dashboard stop.
+KillMode=process
+
+[Install]
+WantedBy=default.target

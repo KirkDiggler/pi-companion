@@ -1,0 +1,33 @@
+name: On-demand host
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.21.1'
+      - name: Install Pi and dependencies
+        run: |
+          uname -sm
+          npm install --global @earendil-works/pi-coding-agent@1.10.0
+          pi --version
+          npm ci --ignore-scripts --legacy-peer-deps
+      - run: npm test
+      - name: Git install, paired Chrome and two Pi sessions
+        run: npm run walk:host

@@ -25,7 +25,9 @@ export class Passkeys {
   #data;
   #pending = new Map();
   #grants = new WeakMap();
-  constructor(dir, dns, owner) {
+  #origin;
+  constructor(dir, dns, owner, origin = 'https://' + dns) {
+    this.#origin = origin;
     mkdirSync(dir, { mode: 0o700, recursive: true });
     check(dir, true);
     this.#file = join(dir, 'passkeys.json');
@@ -122,19 +124,21 @@ export class Passkeys {
   async finish(kind, client, ticket, response, active) {
     const p = this.#pending.get(ticket);
     this.#pending.delete(ticket);
-    const valid = () => p && p.kind === kind && p.client === client && Date.now() < p.until && active();
+    const valid = () =>
+      p && p.kind === kind && p.client === client && Date.now() < p.until && active();
     if (!valid()) throw Error('Challenge expired');
     const { dns } = this.#data;
     const common = {
       response,
       expectedChallenge: p.challenge,
-      expectedOrigin: 'https://' + dns,
+      expectedOrigin: this.#origin,
       expectedRPID: dns,
       requireUserVerification: true,
     };
     if (kind === 'register') {
       const result = await verifyRegistrationResponse(common);
-      if (!result.verified || !valid() || !this.granted(client)) throw Error('Registration refused');
+      if (!result.verified || !valid() || !this.granted(client))
+        throw Error('Registration refused');
       const { credential, credentialDeviceType, credentialBackedUp } = result.registrationInfo;
       const { keys, next } = this.#data;
       if (keys.some((k) => k.id === credential.id)) throw Error('Already registered');
@@ -164,7 +168,8 @@ export class Passkeys {
       },
     });
     // A concurrent forget or counter update invalidates the in-flight assertion.
-    if (!result.verified || !valid() || !this.#data.keys.includes(key)) throw Error('Unlock refused');
+    if (!result.verified || !valid() || !this.#data.keys.includes(key))
+      throw Error('Unlock refused');
     const { newCounter, credentialBackedUp } = result.authenticationInfo;
     const updated = { ...key, counter: newCounter, credentialBackedUp, used: Date.now() };
     this.#save({ ...this.#data, keys: this.#data.keys.map((k) => (k === key ? updated : k)) });

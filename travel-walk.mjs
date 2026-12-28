@@ -1,7 +1,9 @@
-// Local HTTPS test proxy only: no actual Serve, network settings or Pi credentials.
+// Loopback fixtures for Linux Serve and macOS direct HTTPS. Never invoke a real Tailscale client.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
-import { execFileSync } from 'node:child_process';
+import { certificate } from './host.mjs';
+import { macTransport } from './mac-tailnet.mjs';
+import { version } from './local.mjs';
 import { createServer } from 'node:https';
 import { request } from 'node:http';
 import { mkdtempSync, writeFileSync, rmSync, existsSync } from 'node:fs';
@@ -9,8 +11,9 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startPhone } from './phone.mjs';
 const home = mkdtempSync('/tmp/pi-travel-'),
-  dns = 'castle.example.ts.net',
-  origin = 'https://' + dns;
+  dns = 'castle.example.ts.net';
+const direct = process.argv.includes('--mac');
+let origin;
 Object.assign(process.env, {
   HOME: home,
   COMPANION_HOME: home + '/data',
@@ -19,34 +22,38 @@ Object.assign(process.env, {
 });
 const status = {
   BackendState: 'Running',
-  Self: { DNSName: dns + '.', Online: true, UserID: 1 },
+  Self: { DNSName: dns + '.', Online: true, UserID: 1, TailscaleIPs: ['100.64.1.2'] },
+  Peer: { phone: { UserID: 1, InNetworkMap: true, TailscaleIPs: ['100.64.1.3'] } },
   User: { 1: { LoginName: 'owner@example.com' } },
   CertDomains: [dns],
 };
-writeFileSync(home + '/tailscale', `#!/bin/sh\necho '${JSON.stringify(status)}'\n`, { mode: 0o700 });
+writeFileSync(home + '/tailscale', `#!/bin/sh\necho '${JSON.stringify(status)}'\n`, {
+  mode: 0o700,
+});
 const socketPath = home + '/pi-companion/serve.sock';
-const pem = execFileSync(
-  'openssl',
-  [
-    'req',
-    '-x509',
-    '-newkey',
-    'ec',
-    '-pkeyopt',
-    'ec_paramgen_curve:P-256',
-    '-nodes',
-    '-days',
-    '1',
-    '-subj',
-    '/CN=' + dns,
-    '-keyout',
-    '-',
-    '-out',
-    '-',
-  ],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
+const tls = await certificate(dns);
+const links = { utun2: [{ address: '100.64.1.2', internal: false }] };
+writeFileSync(home + '/fixture.pem', tls.cert + '\n' + tls.key, { mode: 0o600 });
+writeFileSync(
+  home + '/cert-cli',
+  `#!/bin/sh\n[ "$*" = 'cert --cert-file=- --key-file=- --min-validity=168h ${dns}' ] || exit 1\nexec /bin/cat "$HOME/fixture.pem"\n`,
+  { mode: 0o700 },
 );
-const proxy = createServer({ key: pem, cert: pem }, (req, res) => {
+let backend;
+function macBackend(port) {
+  backend = macTransport(status, links, port, home + '/cert-cli');
+  return {
+    ...backend,
+    address: '127.0.0.1',
+    refresh: async () => backend.replace(status, links),
+    accepts: (req) =>
+      backend.accepts({
+        headers: req.headers,
+        socket: { localAddress: '100.64.1.2', remoteAddress: '100.64.1.3' },
+      }),
+  };
+}
+const proxy = createServer(tls, (req, res) => {
   const peer = request(
     {
       socketPath,
@@ -78,25 +85,41 @@ async function start() {
   let notice = false;
   hub = startPhone('tailscale', {
     travel: true,
+    platform: direct ? 'darwin' : 'linux',
+    macBackend,
     report: () => {
       notice = true;
     },
-    snapshot: () => ({ sessions: [], work: [], version: '0.5.0' }),
+    snapshot: () => ({ sessions: [], work: [], version }),
     onClose() {},
   });
-  for (let i = 0; i < 100 && !existsSync(socketPath); i++) await sleep(20);
-  await sleep(70);
+  for (let i = 0; i < 100 && !hub.status.includes(origin); i++) await sleep(25);
+  assert(hub.status.includes(origin));
+  assert.equal(existsSync(socketPath), !direct);
   assert(!notice, 'travel mode should not issue a PIN on startup');
 }
 try {
-  await start();
   proxy.listen(0, '127.0.0.1');
   await once(proxy, 'listening');
+  const port = proxy.address().port;
+  if (direct) {
+    await new Promise((resolve) => proxy.close(resolve));
+    process.env.PI_COMPANION_PORT = String(port);
+  }
+  origin = 'https://' + dns + (direct ? ':' + port : '');
+  await start();
   browser = await chromium.launch({
-    executablePath: process.env.CHROME || '/usr/bin/google-chrome',
-    args: ['--no-proxy-server', `--host-resolver-rules=MAP ${dns} 127.0.0.1:${proxy.address().port}`],
+    executablePath:
+      process.env.CHROME ||
+      (process.platform === 'darwin'
+        ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+        : '/usr/bin/google-chrome'),
+    args: ['--no-proxy-server', `--host-resolver-rules=MAP ${dns} 127.0.0.1:${port}`],
   });
-  const page = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 820 } });
+  const page = await browser.newPage({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 390, height: 820 },
+  });
   page.setDefaultTimeout(6000);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('WebAuthn.enable');
@@ -124,6 +147,7 @@ try {
   assert.match(hub.passkeys()[0].label, /Chrome/);
   console.log('PASS desktop grant, PIN and verified discoverable credential');
   elapsed += 72 * 3600000;
+  if (direct) backend.replace(status, links);
   hub.broadcast(null);
   await page.locator('#unlock').waitFor();
   assert(!hub.closed);

@@ -10,6 +10,7 @@ import {
 } from '@peculiar/x509';
 import { webcrypto, randomBytes, KeyObject, X509Certificate } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { isIP } from 'node:net';
 import { openSync, closeSync, constants } from 'node:fs';
 
 export const desktopOpener = (platform = process.platform) =>
@@ -47,7 +48,7 @@ export async function certificate(host) {
       notAfter: new Date(now + 30 * 86400000),
       extensions: [
         new BasicConstraintsExtension(false, undefined, true),
-        new SubjectAlternativeNameExtension([{ type: 'ip', value: host }]),
+        new SubjectAlternativeNameExtension([{ type: isIP(host) ? 'ip' : 'dns', value: host }]),
         new KeyUsagesExtension(KeyUsageFlags.digitalSignature, true),
         new ExtendedKeyUsageExtension([ExtendedKeyUsage.serverAuth]),
       ],

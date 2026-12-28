@@ -2,6 +2,7 @@ import { createServer as httpsServer } from 'node:https';
 import { createServer as httpServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { certificate, desktopOpener } from './host.mjs';
+import { macTailnet } from './mac-tailnet.mjs';
 import { Devices } from './devices.mjs';
 import { preparePhoto } from './images.mjs';
 import { Passkeys } from './passkeys.mjs';
@@ -38,7 +39,11 @@ function tailnet() {
     !Number.isSafeInteger(self.UserID)
   )
     throw Error('Tailscale requires an online, user-owned desktop.');
-  if (!dns || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net$/.test(dns) || !status.CertDomains?.includes(dns))
+  if (
+    !dns ||
+    !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.ts\.net$/.test(dns) ||
+    !status.CertDomains?.includes(dns)
+  )
     throw Error('Enable Tailscale HTTPS certificates for this desktop.');
   // Serve rewrites Host for Unix sockets. Only trust its headers on this private socket,
   // never on a TCP listener. The hub lock protects stale socket removal.
@@ -115,6 +120,8 @@ export function startPhone(
     report,
     onInvitation = report,
     travel = false,
+    platform = process.platform,
+    macBackend = macTailnet,
     snapshot,
     send,
     onClose,
@@ -133,17 +140,20 @@ export function startPhone(
     'utf8',
   );
   const diagramPage = readFileSync(new URL('./diagram.html', import.meta.url), 'utf8');
-  const serve = host === 'tailscale' ? tailnet() : null;
-  if (travel && !serve) throw Error('Travel mode requires Tailscale Serve');
+  const mac = host === 'tailscale' && platform === 'darwin' ? macBackend(dashboardPort()) : null;
+  const serve = host === 'tailscale' && !mac ? tailnet() : null;
+  const remote = mac || serve;
+  if (travel && !remote) throw Error('Travel mode requires Tailscale');
   const keys = travel
     ? new Passkeys(
         join(process.env.COMPANION_HOME || join(homedir(), '.pi', 'companion'), 'travel'),
-        serve.dns,
-        serve.owner,
+        remote.dns,
+        remote.owner,
+        mac?.origin,
       )
     : null;
-  const allowed = serve ? null : network(host);
-  let tls;
+  const allowed = remote ? null : network(host);
+  let tls, peerTimer, renewTimer;
   const files = new Map(
     [
       ['/', ['text/html; charset=utf-8', 'index.html']],
@@ -170,7 +180,10 @@ export function startPhone(
   );
   if (travel)
     files.get('/')[1] = Buffer.from(
-      files.get('/')[1].toString().replace('<!-- travel -->', '<script src="/webauthn.js"></script>'),
+      files
+        .get('/')[1]
+        .toString()
+        .replace('<!-- travel -->', '<script src="/webauthn.js"></script>'),
     );
   let origin,
     closed = false,
@@ -182,7 +195,7 @@ export function startPhone(
     if (!origin || closed) throw Error('Companion is not ready to pair.');
     const pin = devices.invite(
       (code) =>
-        serve || host === '127.0.0.1'
+        remote || host === '127.0.0.1'
           ? undefined
           : showDesktop(origin + '/', tls.fingerprint, code, notify),
       () => {
@@ -190,8 +203,8 @@ export function startPhone(
         else report('Unused invitation expired. Use /remote pair for a new PIN.');
       },
     );
-    if (serve)
-      return `${origin}/\nPIN: ${pin}\nTailscale Serve only · verify this HTTPS address. Never accept certificate warnings.`;
+    if (remote)
+      return `${origin}/\nPIN: ${pin}\nPrivate Tailscale only · verify this HTTPS address. Never accept certificate warnings.`;
     return `${origin}/\nSHA256: ${tls.fingerprint}\nPIN: ${pin}`;
   }
   function revoke(id) {
@@ -229,7 +242,14 @@ export function startPhone(
   }
   function broadcast(event, key = '') {
     expireIdle();
-    for (const [res, stream] of streams) if (!event || key === stream.key) write(res, event);
+    for (const [res, stream] of streams) {
+      if (mac && !mac.accepts(res.req)) {
+        streams.delete(res);
+        res.end();
+        continue;
+      }
+      if (!event || key === stream.key) write(res, event);
+    }
   }
   function drop(key) {
     for (const [res, stream] of streams)
@@ -244,6 +264,8 @@ export function startPhone(
     devices.close();
     activity.clear();
     clearInterval(heartbeat);
+    clearTimeout(peerTimer);
+    clearTimeout(renewTimer);
     for (const res of streams.keys()) res.end();
     server.close();
     server.closeAllConnections();
@@ -273,9 +295,11 @@ export function startPhone(
       if (
         closed ||
         !origin ||
-        (serve
-          ? !serve.accepts(req.headers)
-          : !allowed(req.socket.remoteAddress) || `https://${req.headers.host}` !== origin) ||
+        (mac
+          ? !mac.accepts(req)
+          : serve
+            ? !serve.accepts(req.headers)
+            : !allowed(req.socket.remoteAddress) || `https://${req.headers.host}` !== origin) ||
         (req.headers.origin && req.headers.origin !== origin)
       )
         return reply(403);
@@ -299,12 +323,19 @@ export function startPhone(
       const client = devices.authorize(req.headers.authorization);
       const authorized = () => {
         expireIdle();
-        return !!client && devices.authorize(req.headers.authorization) === client;
+        return (
+          (!mac || mac.accepts(req)) &&
+          !!client &&
+          devices.authorize(req.headers.authorization) === client
+        );
       };
       const ceremony =
-        keys && req.method === 'POST' && req.url.match(/^\/passkey\/(register|unlock)\/(begin|finish)$/);
+        keys &&
+        req.method === 'POST' &&
+        req.url.match(/^\/passkey\/(register|unlock)\/(begin|finish)$/);
       if (!pairing && ceremony?.[1] !== 'unlock' && !authorized()) return reply(401);
-      const photo = req.method === 'GET' && req.url.match(/^\/image\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
+      const photo =
+        req.method === 'GET' && req.url.match(/^\/image\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
       if (photo) {
         const [, key, id] = photo;
         if (!active(key)) return reply(410);
@@ -322,7 +353,8 @@ export function startPhone(
       if (incoming) {
         const key = incoming[1],
           type = req.headers['content-type'] || '';
-        if (req.headers.origin !== origin || !type.startsWith('multipart/form-data;')) return reply(403);
+        if (req.headers.origin !== origin || !type.startsWith('multipart/form-data;'))
+          return reply(403);
         if (!active(key)) return reply(410, 'Session disconnected');
         const max = 12 * 1024 * 1024 + 128 * 1024;
         if (Number(req.headers['content-length']) > max) return reply(413, 'Photo exceeds 12 MiB');
@@ -388,7 +420,10 @@ export function startPhone(
         return;
       }
       if (req.method === 'GET' && (req.url === '/events' || (action === 'events' && !revision))) {
-        res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'X-Companion-Device': client.id });
+        res.writeHead(200, {
+          'Content-Type': 'application/x-ndjson',
+          'X-Companion-Device': client.id,
+        });
         streams.set(res, { key: id, device: client.id });
         res.on('close', () => streams.delete(res));
         write(res, snapshot(id));
@@ -416,10 +451,12 @@ export function startPhone(
       });
       req.on('end', async () => {
         if (closed || res.writableEnded || res.destroyed) return;
+        if (mac && !mac.accepts(req)) return reply(403);
         if (ceremony) {
           const [, kind, step] = ceremony;
           const target = kind === 'register' ? client : undefined;
-          const active = () => !closed && !res.destroyed && (!target || authorized());
+          const active = () =>
+            !closed && !res.destroyed && (!mac || mac.accepts(req)) && (!target || authorized());
           try {
             if (!active()) return reply(401);
             if (step === 'begin') {
@@ -490,16 +527,54 @@ export function startPhone(
         : err.message,
     ),
   );
+  async function checkPeers() {
+    try {
+      await mac.refresh();
+    } catch {
+      return stop('Lost Tailscale identity. Check the VPN and restart Companion.');
+    }
+    if (closed) return;
+    for (const res of streams.keys())
+      if (!mac.accepts(res.req)) {
+        streams.delete(res);
+        res.end();
+      }
+    peerTimer = setTimeout(checkPeers, 15000);
+  }
+  async function renew() {
+    try {
+      const next = await mac.certificate();
+      if (closed) return;
+      server.setSecureContext({ cert: next.cert, key: next.key, minVersion: 'TLSv1.2' });
+      tls = next;
+    } catch {
+      if (closed) return;
+      if (tls.expires < Date.now() + 3600000)
+        return stop('Tailscale certificate renewal required.');
+      renewTimer = setTimeout(renew, 1800000);
+      return;
+    }
+    renewTimer = setTimeout(renew, 12 * 3600000);
+  }
   async function listen() {
     if (serve) rmSync(serve.path, { force: true });
     else {
-      tls = await certificate(host);
+      tls = mac ? await mac.certificate() : await certificate(host);
       if (closed) return;
+      if (mac) {
+        await checkPeers();
+        if (closed) return;
+        renewTimer = setTimeout(renew, 12 * 3600000);
+      }
       server.setSecureContext({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2' });
     }
-    server.listen(serve ? { path: serve.path } : { port, host }, () => {
+    server.listen(serve ? { path: serve.path } : { port, host: mac?.address ?? host }, () => {
       if (closed) return;
-      origin = serve ? `https://${serve.dns}` : `https://${host}:${server.address().port}`;
+      origin = mac
+        ? mac.origin
+        : serve
+          ? `https://${serve.dns}`
+          : `https://${host}:${server.address().port}`;
       if (travel) return;
       try {
         onInvitation(pair());
@@ -510,7 +585,11 @@ export function startPhone(
   }
   listen().catch((error) => stop('Could not start Companion: ' + error.message));
   return {
-    scope: serve ? `tailscale:${serve.dns}` : host,
+    scope: mac
+      ? `tailscale:${mac.dns}:${port}:${mac.user}`
+      : serve
+        ? `tailscale:${serve.dns}`
+        : host,
     stop,
     broadcast,
     drop,

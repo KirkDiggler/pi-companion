@@ -32,7 +32,7 @@ function setup(t, data = status) {
 }
 test('missing HTTPS certificate domain fails closed, no LAN fallback', (t) => {
   const path = setup(t, { ...status, CertDomains: [] });
-  assert.throws(() => startPhone('tailscale', {}), /HTTPS certificates/);
+  assert.throws(() => startPhone('tailscale', { platform: 'linux' }), /HTTPS certificates/);
   assert(!existsSync(path));
 });
 test(
@@ -43,6 +43,7 @@ test(
       first = Promise.withResolvers(),
       sent = [];
     const hub = startPhone('tailscale', {
+      platform: 'linux',
       report: first.resolve,
       onClose() {},
       active: () => true,

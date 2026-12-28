@@ -15,7 +15,7 @@ Continue a [Pi](https://pi.dev/) coding session from your phone or another brows
 | --- | --- |
 | Try Companion on this computer | [Quick start](#quick-start) · macOS or Linux |
 | Use my phone on the same trusted network | [Quick start](#quick-start), then [pair a phone](#pair-a-phone-on-your-local-network) |
-| Connect over Tailscale while I have access to my terminal | [Quick start](#quick-start), then [on-demand Tailscale](TRAVEL.md#on-demand-access) · Linux |
+| Connect over Tailscale while I have access to my terminal | [Quick start](#quick-start), then [Linux Serve](TRAVEL.md#on-demand-access) or [macOS direct HTTPS preview](TRAVEL.md#macos--on-demand-preview) |
 | Return after days away and unlock with a passkey | [Travel Mode](TRAVEL.md#travel-mode) · managed Linux install, **skip the Git install below** |
 
 ## Quick start
@@ -139,12 +139,12 @@ From a trusted checkout:
 npm ci --ignore-scripts --legacy-peer-deps
 npm test
 npm run walk:host
+npm run walk:travel
 # Additional Linux checks
 npm run walk
-npm run walk:travel
 npm run walk:dispatch
 ```
 
-`walk:host` installs Git **HEAD**, not uncommitted changes, through a temporary local mirror. It exercises two real Pi RPC processes and Chrome with a scripted model. Set `CHROME` to override the browser path. The Linux terminal walks require `script`; dispatch also needs Xvfb, `xauth`, private D-Bus, Konsole and `xwininfo`. The travel walk uses a loopback proxy and virtual authenticators, not a real Tailscale service or passkeys.
+`walk:host` installs Git **HEAD**, not uncommitted changes, through a temporary local mirror. It exercises two real Pi RPC processes and Chrome with a scripted model. Set `CHROME` to override the browser path. The Linux terminal walks require `script`; dispatch also needs Xvfb, `xauth`, private D-Bus, Konsole and `xwininfo`. The travel walk uses a simulated Linux Serve proxy, a simulated Mac tunnel on loopback and virtual authenticators. It does not use a real tailnet, phone or personal passkeys.
 
 [Changelog](CHANGELOG.md) · [Security and privacy](SECURITY.md) · [MIT license](LICENSE)

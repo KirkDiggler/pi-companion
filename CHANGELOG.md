@@ -1,5 +1,10 @@
 # Pi Companion
 
+## 0.9.0
+
+- Install the on-demand dashboard directly through Pi on macOS and Linux. macOS uses a native file lock and `open`; direct HTTPS certificates are created in memory on both platforms.
+- Add Linux and macOS GitHub Actions coverage for the current Git revision, real Pi sessions and a paired browser. Managed installation, persistent Travel Mode and Konsole dispatch remain Linux-only.
+
 ## 0.8.1
 
 - Restore missing Pages and Shape Maps after joining a Pi fork or clone, using the exact revisions seen on the copied branch. Preserve earlier history, pinned selections and any edits already made in the new session. No enrollment by name or automatic sharing of a new terminal.

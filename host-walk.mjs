@@ -23,11 +23,31 @@ const model = createServer(async (req, res) => {
   const image =
     Array.isArray(content) &&
     content.some((c) => c.type === 'image_url' && c.image_url.url.startsWith('data:image/'));
-  const delta = { role: 'assistant', content: image ? 'Photo received' : 'Message received' };
+  const publish = messages.at(-1).role === 'user' && JSON.stringify(content).includes('Publish a page');
+  const delta = publish
+    ? {
+        role: 'assistant',
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_publish',
+            type: 'function',
+            function: {
+              name: 'update_page',
+              arguments: JSON.stringify({
+                base: 'new',
+                markdown: '# Portable session',
+                summary: 'Host walk',
+              }),
+            },
+          },
+        ],
+      }
+    : { role: 'assistant', content: image ? 'Photo received' : 'Message received' };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const choice of [
     { delta, finish_reason: null },
-    { delta: {}, finish_reason: 'stop' },
+    { delta: {}, finish_reason: publish ? 'tool_calls' : 'stop' },
   ])
     res.write(
       'data: ' +
@@ -197,14 +217,16 @@ try {
   await page.click('#composer button');
   await page.getByText('Photo received', { exact: true }).waitFor();
   await page.locator('main article.user img').waitFor();
+  await page.fill('#composer textarea', 'Publish a page');
+  await page.click('#composer button');
   await page.click('#openArtifact');
-  await page.getByText('No document yet').waitFor();
+  await page.locator('#document').getByText('Portable session', { exact: true }).waitFor();
   await b.command('/remote disconnect');
   await a.command('/remote status');
   await a.notice(/connected · 1 session · paired/);
   await a.command('/remote shutdown');
   await wait(() => !existsSync(root + '/pi-companion/hub.sock'), 'socket cleanup');
-  console.log('PASS chat, photo, Page access, disconnect and shutdown');
+  console.log('PASS chat, photo, live Page publication, disconnect and shutdown');
 } finally {
   for (const child of children) child.kill('SIGTERM');
   await browser?.close();

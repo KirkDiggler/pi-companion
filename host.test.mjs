@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, statSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { socketPath, joinHub } from './local.mjs';
 import { createPrivateKey, X509Certificate } from 'node:crypto';
 import { certificate, desktopOpener, lockHub } from './host.mjs';
 
@@ -58,5 +60,60 @@ test(
     winner.kill('SIGKILL');
     await exited;
     assert.equal(lockHub(lock), true);
+  },
+);
+
+test(
+  'a competing hub cannot replace the live socket; a crashed owner can be replaced',
+  { timeout: 20000 },
+  async (t) => {
+    const root = mkdtempSync('/tmp/pc-hubs-');
+    const original = process.env.XDG_RUNTIME_DIR;
+    process.env.XDG_RUNTIME_DIR = root;
+    const path = socketPath();
+    const children = [];
+    const start = () => {
+      const args = [process.execPath, 'hub.mjs', '127.0.0.1'];
+      if (process.platform !== 'darwin') args.unshift('flock', '-n', '-F', path + '.lock');
+      const child = spawn(args[0], args.slice(1), {
+        env: { HOME: root, PATH: process.env.PATH, XDG_RUNTIME_DIR: root },
+        stdio: 'ignore',
+      });
+      children.push(child);
+      return child;
+    };
+    t.after(() => {
+      for (const child of children) child.kill();
+      if (original === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = original;
+      rmSync(root, { recursive: true, force: true });
+    });
+    const first = start();
+    for (let i = 0; i < 200 && !existsSync(path); i++) await sleep(25);
+    const inode = statSync(path).ino;
+    const second = start();
+    await once(second, 'exit');
+    assert.equal(first.exitCode, null);
+    assert.equal(statSync(path).ino, inode);
+    const peer = await joinHub(undefined, true);
+    peer.destroy();
+    const exit = once(first, 'exit');
+    first.kill('SIGKILL');
+    await exit;
+    await assert.rejects(joinHub(undefined, true), /No Companion/);
+    const next = start();
+    let restored;
+    for (let i = 0; i < 200 && !restored; i++) {
+      try {
+        restored = await joinHub(undefined, true);
+      } catch {
+        await sleep(25);
+      }
+    }
+    assert(restored);
+    restored.destroy();
+    const done = once(next, 'exit');
+    next.kill('SIGTERM');
+    await done;
   },
 );

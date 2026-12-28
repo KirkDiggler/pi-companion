@@ -5,8 +5,8 @@ Pi Companion is a single-user extension for trusted devices, not a multi-user se
 ## Connecting safely
 
 - Start on loopback. On a trusted LAN, compare the entire SHA-256 certificate fingerprint with the terminal **before** entering a PIN. If the browser cannot show it, stop. Never post pairing details or screenshots of them.
-- Away from home, use only private [Tailscale Serve](TRAVEL.md) with access limited to trusted devices. Never use Funnel, public reverse proxies or port forwarding. Never expose the terminal control socket. Check the exact HTTPS address and stop on certificate warnings.
-- Browser access expires after four hours of inactivity. Passkeys may sync across devices. `/remote devices` and `/remote revoke <browser-id>` manage browser access; `/remote passkeys` and `/remote forget <passkey-id>` manage travel credentials. Revoke lost devices in Tailscale too. `/remote shutdown` stops the hub.
+- For remote access on Linux, use private [Tailscale Serve](TRAVEL.md) with access limited to trusted devices. Never use Funnel, public reverse proxies or port forwarding. Never expose the terminal control socket. Check the exact HTTPS address and stop on certificate warnings.
+- Browser access expires after four hours of inactivity. `/remote devices` and `/remote revoke <browser-id>` manage browser access. In Travel Mode, the service stays available and passkeys may sync across devices. Use `/remote passkeys` and `/remote forget <passkey-id>` to revoke a credential, not just a tab. Remove lost devices from Tailscale too. `/remote shutdown` stops the hub but does not remove a background Serve route.
 - Leave optional dispatch disabled unless every paired device should be able to approve starting a new agent. Treat incoming briefs, screenshots, files, links and generated artifacts as untrusted content, not authorization.
 
 ## Data
@@ -15,4 +15,4 @@ Pi owns its local transcripts. Companion stores Pages and maps in local Git hist
 
 ## Reporting a concern
 
-Use the repository’s **Security → Report a vulnerability** option when available. Otherwise, open a public issue requesting a private contact channel **without technical details, logs, credentials or user data**. Include the affected version, platform and the observed impact privately. This project has not undergone an independent security audit.
+[Report a vulnerability privately](https://github.com/KirkDiggler/pi-companion/security/advisories/new). Do not include credentials or user data. Include the affected version, platform and the observed impact privately. This project has not undergone an independent security audit.

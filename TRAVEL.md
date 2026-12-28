@@ -1,37 +1,98 @@
-# Pi Companion 0.5.0 — travel mode
+# Private remote access on Linux
 
-Use the desktop for this upgrade. Save browser drafts and any in-memory board notes first. **Stopping the current hub disconnects your phone.** Pi terminals keep running. This replaces the on-demand hub, not your Pi installation or Claude Code.
+Choose **[on-demand access](#on-demand-access)** if someone at the computer can start the dashboard and issue a PIN. Choose **[Travel Mode](#travel-mode)** if you want to return days later and unlock with a passkey. Both use [Tailscale Serve](https://tailscale.com/kb/1312/serve) for private HTTPS. Neither requires public internet exposure.
 
-## Switch from the foreground 0.4.0 setup
+| | On demand | Travel Mode |
+| --- | --- | --- |
+| Installation | Pi Git package or managed Linux | Managed Linux only |
+| Start | `/remote connect tailscale` | systemd user service |
+| Browser access | Desktop-issued PIN | Desktop enrollment, then passkey |
+| After four idle hours | Browser locks; an unused dashboard stops | Browser locks; dashboard stays available |
+| After the last terminal leaves | Dashboard stops | Dashboard stays available with no sessions |
 
-1. In one connected Pi terminal: `/remote shutdown`. In the separate foreground `tailscale serve` terminal press Ctrl+C. Confirm `tailscale serve status` shows no other route on 443 and Funnel is off. Do not reset unrelated services. Only use this on a personal, trusted machine with Tailscale access restricted to your devices.
-2. In Konsole, from the checked-out 0.5.0 source directory:
+## Before you start
 
-   ```bash
-   bash install.sh
-   bash ~/.local/share/pi-companion/app/travel.sh enable
-   bash ~/.local/share/pi-companion/app/travel.sh status
+- Use a trusted Linux host and a browser device signed into Tailscale as the same user. Enable MagicDNS and HTTPS certificates. Certificate issuance can put the host’s DNS name in public certificate transparency logs. Restrict tailnet access to trusted devices. Tagged hosts and Funnel are not supported.
+- Use a Tailscale version with Unix-socket Serve support (tested with 1.106.6). Run `tailscale status` and `tailscale serve status`. These instructions assume HTTPS port 443 is unused and Funnel is off. Do not reset or replace unrelated routes.
+- Run shell commands on the host as your regular desktop user. Use `sudo` only for the Serve commands if required. The shell and Pi must share `XDG_RUNTIME_DIR`. **Proxy `serve.sock` only. Never expose `hub.sock`**, the terminal control channel.
+- Save unsent drafts and any board notes. If another Companion hub is running, enter `/remote shutdown` in a connected Pi terminal. This disconnects browsers but leaves Pi running.
+
+## On-demand access
+
+1. If needed, [install the extension](README.md#quick-start). In an idle Pi terminal, run `/reload` and then `/remote connect tailscale`. Pi prints a private HTTPS URL and a one-time PIN.
+2. In a separate shell, start Serve and keep that shell open:
+
+   ```sh
+   sudo tailscale serve --https=443 "unix:${XDG_RUNTIME_DIR:?}/pi-companion/serve.sock"
    ```
 
-   `enable` is a deliberate opt-in. It installs a user service and records the current Node executable. The service requires Node 22+, Tailscale signed in with HTTPS enabled, the same private DNS name and account, and systemd's user manager. `loginctl show-user "$USER" -p Linger` should say `yes` for startup without login. Neither installation nor the service modifies Tailscale, system linger or networking. Check that `systemctl --user is-active pi-companion-travel.service` reports active and `test -S "$XDG_RUNTIME_DIR/pi-companion/serve.sock"` succeeds before continuing.
+3. On the second device, connect to Tailscale. Open the exact HTTPS address shown by Pi and Serve. **Stop on any certificate warning or address mismatch.** Enter the PIN within five minutes. If the first invitation expires and the hub stops, repeat the connect command. Use `/join` in any additional Pi terminals you want to share.
+4. To stop, enter `/remote shutdown` in Pi, press Ctrl+C in the Serve shell and check `tailscale serve status`.
 
-3. In Konsole, explicitly enable private Serve in the background:
+## Travel Mode
 
-   ```bash
-   sudo tailscale serve --bg --https=443 "unix:${XDG_RUNTIME_DIR:?}/pi-companion/serve.sock"
-   tailscale serve status
-   ```
+The service keeps the dashboard available; it does not start agents or keep Pi terminals alive across logout or reboot. The computer must remain awake, connected and signed into Tailscale. You'll need a passkey-capable browser, a systemd user manager, Pi, Node.js 22.19+, npm, Git, OpenSSL, `flock`, `tar` and GNU coreutils. For startup without a desktop login, check `loginctl show-user "$USER" -p Linger`. If it says `no`, check your system’s policy before enabling lingering. Companion does not change it.
 
-   Only proxy **serve.sock**. Never expose `hub.sock`, forward a router port or use Funnel. Verify the HTTPS URL matches the one in Pi and there is no certificate warning. No separate Serve window is needed. If the URL is different or Serve was already configured for other work, stop and inspect the configuration.
+### Install one copy
 
-4. In each Pi terminal you want to share run `/reload` while idle. Check `/remote version` (0.5.0) and `/remote status`. Use `/join` if not already connected. Older terminals must reload before joining. New or switched sessions always need explicit enrollment. A stopped session is never relaunched.
-5. In a connected Pi terminal run `/remote pair`. This is the only way to get the initial PIN in travel mode. On the Pixel open the verified private URL with Tailscale on. Enter the PIN. On **Sessions**, read the browser number; check it against `/remote devices` at the desktop.
-6. Run `/remote trust <browser-id>` in Pi, replacing the placeholder with that number. Only that PIN-paired browser can register one credential for five minutes. Choose **Create passkey** in Sessions and verify with Android. Check `/remote passkeys` and note the handle. The OS or password manager may sync it: a passkey handle is not a physical device ID.
-7. Before leaving, close the tab, turn off Wi-Fi and open the same URL in a fresh tab. Select **Unlock with passkey**. Confirm the correct shared sessions and send a harmless test message. Try a service restart while still at home: `systemctl --user restart pi-companion-travel.service`. Reopen the page, unlock again and check idle enrolled terminals return within a few seconds. A restart clears browser tokens, dispatch tickets and board state. The four-hour inactivity lock now expires individual browser access, not the service.
+Run `pi list` to identify your installation:
 
-## Loss, shutdown and rollback
+- **Already using the managed package** at `~/.local/share/pi-companion/app`? Skip to [Enable the service](#enable-the-service). For an upgrade, see [Update or remove](#update-or-remove).
+- **Installed through Pi from Git?** Stop the on-demand hub and its foreground Serve command first. Run `pi remove git:github.com/KirkDiggler/pi-companion` before installing the managed copy. Do not register both.
+- **First install or switching from Git:** use a trusted checkout. If you already have one, run `bash install.sh` from its root instead of cloning again.
 
-- `/remote devices` and `/remote revoke <browser-id>` affect temporary access only. `/remote passkeys` shows durable handles and last use. `/remote forget <passkey-id>` forgets a passkey and ends all access derived from it, including the original enrolling browser. Remove a lost device from Tailscale too. Revoke any remaining PIN-only sessions. Previously displayed text cannot be recalled. Only an explicitly PIN-paired browser can register a replacement, never a passkey-only login.
-- `/remote disconnect` opts out one terminal. `/remote shutdown` stops Companion and clears the travel startup marker. The private Serve route is separate and may return a proxy error until you turn it off. To restore travel mode, run `bash ~/.local/share/pi-companion/app/travel.sh enable`. With zero shared sessions, you can unlock but cannot send anything or launch Pi automatically.
-- Without Pi, or before updating/removing the app, run `bash ~/.local/share/pi-companion/app/travel.sh disable`. For this dedicated 443 route only, run `sudo tailscale serve --https=443 off` and verify `tailscale serve status`. Use `/remote connect tailscale` with foreground Serve for on-demand mode, or `/remote connect <private IPv4>` for LAN mode. Public credential records remain under `~/.pi/companion/travel/passkeys.json`; no private passkeys or durable browser tokens are stored by Companion. If the user service cannot start, inspect `journalctl --user -u pi-companion-travel.service -n 30`. An identity mismatch or invalid store requires local investigation. Do not change the stored identity to bypass a refusal.
-- The service does not keep Pi processes alive across logout or reboot, start remote agents automatically, or recover an offline desktop. Network, desktop power, your Tailscale session and a running Pi terminal still matter.
+```sh
+git clone https://github.com/KirkDiggler/pi-companion.git
+cd pi-companion
+bash install.sh
+pi list
+```
+
+The installer registers a copy under `~/.local/share/pi-companion/app`. It does not install Pi, start a service or change Tailscale settings.
+
+### Enable the service
+
+```sh
+bash ~/.local/share/pi-companion/app/travel.sh enable
+bash ~/.local/share/pi-companion/app/travel.sh status
+test -S "${XDG_RUNTIME_DIR:?}/pi-companion/serve.sock" && echo 'Serve socket ready'
+```
+
+Wait for an active service and the `Serve socket ready` message. If needed, repeat the socket check after a few seconds. If it fails, inspect `journalctl --user -u pi-companion-travel.service -n 30` before continuing.
+
+Start private Serve in the background **once**, after confirming port 443 is available:
+
+```sh
+sudo tailscale serve --bg --https=443 "unix:${XDG_RUNTIME_DIR:?}/pi-companion/serve.sock"
+tailscale serve status
+```
+
+### Enroll a browser at the desktop
+
+1. In an idle Pi terminal run `/reload`, then `/remote status`. Run `/join` if disconnected. Repeat for each session you intend to share. The service does not issue a PIN on startup.
+2. In a connected terminal run `/remote pair`. On the other device, open the exact HTTPS URL shown by both Pi and Serve. **Never accept certificate warnings.** Enter the one-time PIN there.
+3. Find **Browser N** on the Sessions screen. Confirm the number with `/remote devices` in Pi. For browser 2, run `/remote trust 2`. Only that PIN-paired browser can create one credential within five minutes.
+4. Select **Create passkey** on the Sessions screen and complete device verification. Run `/remote passkeys` in Pi and note the credential ID. Your password manager may sync the passkey, so a credential ID is not a physical device ID.
+5. Before leaving, use a fresh browser tab on a different network with Tailscale connected. Select **Unlock with passkey** and send a harmless test message. Confirm the right terminal receives it. Optionally restart the service with `systemctl --user restart pi-companion-travel.service` while at home. Unlock again and verify previously enrolled terminals return when idle.
+
+## Lost access or a lost device
+
+- `/remote revoke <browser-id>` ends one temporary browser session. It does **not** forget a passkey.
+- `/remote forget <passkey-id>` removes that credential and ends access derived from it, including the registering browser. Also remove a lost device from Tailscale and revoke remaining PIN-only sessions. Revocation cannot recall information already displayed.
+- If you lose every passkey, return to the desktop and repeat PIN pairing and enrollment. An existing passkey login alone cannot register another passkey. A changed Tailscale identity or invalid credential store needs local investigation. Do not edit the stored identity to bypass a refusal.
+- `/remote disconnect` forgets one terminal’s enrollment. `/remote shutdown` stops the dashboard and clears the travel startup marker. The separate Serve route can report a proxy error while the dashboard is stopped. To restart, run the `travel.sh enable` command above. You do not need a new Serve route if it is still configured.
+
+## Update or remove
+
+**Update:** Save drafts and board notes. Run `/remote shutdown` from a connected Pi terminal, or `bash ~/.local/share/pi-companion/app/travel.sh disable` from the desktop if no terminal is connected. Leave the dedicated Serve route in place. From an updated, trusted checkout run `bash install.sh`. Run `/reload` in each idle Pi terminal before starting the service again with `bash ~/.local/share/pi-companion/app/travel.sh enable`. Check `/remote status`, use `/join` where needed and unlock with your passkey.
+
+**Remove:** Disable the service before unregistering the extension. Only turn off the HTTPS route below if it is dedicated to Companion.
+
+```sh
+bash ~/.local/share/pi-companion/app/travel.sh disable
+sudo tailscale serve --https=443 off
+tailscale serve status
+pi remove "$HOME/.local/share/pi-companion/app"
+```
+
+Run `/reload` in open Pi terminals. Disabling and unregistering do not delete the managed files, local artifacts or public credential records in `~/.pi/companion/travel/passkeys.json`. For details, see [Security and privacy](SECURITY.md).

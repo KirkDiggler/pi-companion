@@ -17,7 +17,7 @@ case ${1:-} in
     exec flock -n -F "$runtime/hub.sock.lock" "$base/travel-node" "$app/hub.mjs" tailscale --travel
     ;;
   enable)
-    [[ -f $app/.installed-by-companion && -f $app/$unit ]] || { echo 'Install Companion 0.5.0 first.' >&2; exit 1; }
+    [[ -f $app/.installed-by-companion && -f $app/$unit ]] || { echo 'Travel Mode requires the managed Linux installation. Run bash install.sh from a trusted Pi Companion checkout first.' >&2; exit 1; }
     command -v tailscale >/dev/null
     node -e 'if (Number(process.versions.node.split(".")[0])<22) process.exit(1)'
     if systemctl --user is-active --quiet "$unit"; then echo 'Travel mode is already running.'; exit 0; fi

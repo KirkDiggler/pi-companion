@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { socketPath, write, listenLines, version } from './local.mjs';
 import { startPhone } from './phone.mjs';
+import { lockHub } from './host.mjs';
 import { read, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
 import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
@@ -334,7 +335,8 @@ const server = createServer((socket) => {
 });
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);
-// Only started under the per-user flock in local.mjs.
+// Never unlink a winning hub’s socket. Linux holds the lock across exec.
+if (process.platform === 'darwin' && !lockHub(path + '.lock')) process.exit(0);
 if (travel) phone = dashboard();
 rmSync(path, { force: true });
 server.listen(path);

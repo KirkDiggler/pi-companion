@@ -8,7 +8,7 @@ import { joinHub, listenLines, version, write } from './local.mjs';
 
 test(
   'opt-in service starts empty, survives last departure and crash, explicit shutdown cancels startup',
-  { timeout: 12000 },
+  { timeout: 12000, skip: process.platform !== 'linux' && 'Linux systemd travel service' },
   async (t) => {
     const root = mkdtempSync('/tmp/companion-service-'),
       base = root + '/.local/share/pi-companion',

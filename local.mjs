@@ -22,7 +22,10 @@ export function socketPath() {
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid() || stat.mode & 0o077)
     throw Error('Unsafe Companion socket directory');
-  return join(dir, 'hub.sock');
+  const path = join(dir, 'hub.sock');
+  if (Buffer.byteLength(path) > (process.platform === 'darwin' ? 103 : 107))
+    throw Error('Companion socket path too long. Set XDG_RUNTIME_DIR to a shorter private directory.');
+  return path;
 }
 export function listenLines(socket, receive) {
   let buffer = '';
@@ -69,8 +72,12 @@ function launch(path, host) {
     if (process.env[key]) env[key] = process.env[key];
   }
   const hub = fileURLToPath(new URL('./hub.mjs', import.meta.url));
-  // The lock is held across exec for the life of the hub, including stale socket cleanup.
-  const proc = spawn('flock', ['-n', '-F', path + '.lock', process.execPath, hub, host], {
+  // macOS acquires the lock inside the detached process before it touches any socket.
+  const [file, ...args] =
+    process.platform === 'darwin'
+      ? [process.execPath, hub, host]
+      : ['flock', '-n', '-F', path + '.lock', process.execPath, hub, host];
+  const proc = spawn(file, args, {
     detached: true,
     stdio: 'ignore',
     cwd: homedir(),
@@ -102,5 +109,5 @@ export async function joinHub(host, existingOnly = false) {
       await sleep(85);
     }
   }
-  throw Error('Could not start Companion. Check the private IPv4 address, Node, OpenSSL and flock.');
+  throw Error('Could not start Companion. Check Node, installed dependencies and the hub lock.');
 }

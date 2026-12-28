@@ -1,6 +1,7 @@
 import { createServer as httpsServer } from 'node:https';
 import { createServer as httpServer } from 'node:http';
-import { randomBytes, X509Certificate } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { certificate, desktopOpener } from './host.mjs';
 import { Devices } from './devices.mjs';
 import { preparePhoto } from './images.mjs';
 import { Passkeys } from './passkeys.mjs';
@@ -79,40 +80,6 @@ function network(host) {
   return (ip) => isIPv4(ip) && networkPart(ip) === networkPart(host);
 }
 
-function certificate(host) {
-  // Generate both PEMs in memory. The secret key never goes in a file or command argument.
-  const pem = execFileSync(
-    'openssl',
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:P-256',
-      '-nodes',
-      '-days',
-      '30',
-      '-subj',
-      '/CN=Pi Companion',
-      '-addext',
-      `subjectAltName=IP:${host}`,
-      '-addext',
-      'basicConstraints=critical,CA:FALSE',
-      '-addext',
-      'extendedKeyUsage=serverAuth',
-      '-keyout',
-      '-',
-      '-out',
-      '-',
-    ],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000 },
-  );
-  const start = pem.indexOf('-----BEGIN CERTIFICATE');
-  const cert = pem.slice(start);
-  return { cert, key: pem.slice(0, start), fingerprint: new X509Certificate(cert).fingerprint256 };
-}
-
 function showDesktop(url, fingerprint, pin, report) {
   const dir = mkdtempSync(join(tmpdir(), 'companion-pair-'));
   const file = join(dir, 'pair.html');
@@ -132,7 +99,7 @@ function showDesktop(url, fingerprint, pin, report) {
     Only after verification, enter this one-time PIN in the new tab:<p><strong>${pin}</strong></p>Valid for five minutes · Close this tab after pairing.`,
       { mode: 0o600 },
     );
-    execFile('xdg-open', [file], (err) => {
+    execFile(desktopOpener(), [file], (err) => {
       if (err) report(`Open ${file} on the desktop`);
     });
     return remove;
@@ -176,7 +143,7 @@ export function startPhone(
       )
     : null;
   const allowed = serve ? null : network(host);
-  const tls = serve ? null : certificate(host);
+  let tls;
   const files = new Map(
     [
       ['/', ['text/html; charset=utf-8', 'index.html']],
@@ -286,7 +253,7 @@ export function startPhone(
   const createServer = serve ? httpServer : httpsServer;
   const server = createServer(
     {
-      ...(tls ? { key: tls.key, cert: tls.cert, minVersion: 'TLSv1.2' } : {}),
+      ...(!serve ? { minVersion: 'TLSv1.2' } : {}),
       requestTimeout: 15000,
       headersTimeout: 10000,
     },
@@ -523,17 +490,25 @@ export function startPhone(
         : err.message,
     ),
   );
-  if (serve) rmSync(serve.path, { force: true });
-  server.listen(serve ? { path: serve.path } : { port, host }, () => {
-    if (closed) return;
-    origin = serve ? `https://${serve.dns}` : `https://${host}:${server.address().port}`;
-    if (travel) return;
-    try {
-      onInvitation(pair());
-    } catch (e) {
-      stop(e.message);
+  async function listen() {
+    if (serve) rmSync(serve.path, { force: true });
+    else {
+      tls = await certificate(host);
+      if (closed) return;
+      server.setSecureContext({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.2' });
     }
-  });
+    server.listen(serve ? { path: serve.path } : { port, host }, () => {
+      if (closed) return;
+      origin = serve ? `https://${serve.dns}` : `https://${host}:${server.address().port}`;
+      if (travel) return;
+      try {
+        onInvitation(pair());
+      } catch (e) {
+        stop(e.message);
+      }
+    });
+  }
+  listen().catch((error) => stop('Could not start Companion: ' + error.message));
   return {
     scope: serve ? `tailscale:${serve.dns}` : host,
     stop,

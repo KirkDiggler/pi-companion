@@ -19,7 +19,24 @@ Continue a [Pi](https://pi.dev/) coding session from your phone or another brows
 
 ## Install once
 
-Linux, Pi 1.10.0, Node 22+, npm, Git, OpenSSL, `flock`, `tar` and a desktop with `xdg-open`. From a trusted checkout:
+### On-demand hosting · macOS or Linux
+
+Use **one** installation method. If `pi list` already shows the managed Linux installation, keep it; do not install a second copy.
+
+With Pi, Node.js, npm and Git available, run this in a shell:
+
+```sh
+pi install git:github.com/KirkDiggler/pi-companion
+```
+
+In an idle Pi terminal, run `/reload`, then `/remote version` and `/remote connect`. This starts a **loopback-only** dashboard; a phone cannot reach that address. For phone access use the private IPv4 instructions below. Installation does not open any ports.
+
+- **macOS:** CI exercises Apple Silicon on macOS 15, Node 22.21.1, Pi 1.10.0 and Chrome. On-demand mode uses the macOS file lock and `open`, without Homebrew utilities or a separate OpenSSL CLI. Intel Macs, Safari and physical phone pairing are not covered by this CI test.
+- **Linux:** On-demand mode uses `flock` (util-linux) and `xdg-open` for the pairing page. The persistent service and optional Konsole dispatch are Linux-only.
+
+### Managed Linux installation · required for Travel Mode
+
+Linux, Pi 1.10.0, Node 22.19+, npm, Git, OpenSSL, `flock`, `tar` and a desktop with `xdg-open`. From a trusted checkout:
 
 ```sh
 bash install.sh
@@ -38,6 +55,12 @@ This installs the package in `~/.local/share/pi-companion/app` and registers it 
 4. `/remote disconnect` forgets this terminal’s enrollment, even while waiting. Quitting Pi, changing sessions, forking or navigating the session tree also clears it. `/reload` in the same session preserves enrollment. Nothing is stored on disk for automatic rejoining.
 
 **Recovery:** The last departure, four hours without browser activity, or `/remote shutdown` stops the hub. Pi keeps working. Already enrolled terminals wait for a hub on the same address; they never start a listener on their own. To restart, run `/remote connect <same private IPv4>` once in an idle terminal and pair the browsers again. Other enrolled terminals rejoin automatically when idle (allow a few seconds). `/remote status` shows who is waiting. A different bind address or incompatible version requires a deliberate join. New sessions remain private. A hub restart loses the in-memory board, browser credentials, and unsaved drafts. Check delivery before resending a message interrupted by an outage.
+
+### Mac-to-phone acceptance checklist
+
+1. Use a trusted Wi-Fi network. Find your Mac's IPv4 address in System Settings → Network → Wi-Fi → Details → TCP/IP. Stop any loopback hub with `/remote shutdown`, then run `/remote connect <private IPv4>` using that address. Allow local network access for the hosting application if prompted. Do not disable the firewall or forward a router port.
+2. Verify the QR page opens on the Mac. On your phone, verify the complete certificate fingerprint against the Mac **before** entering the PIN. Stop if your browser cannot show the fingerprint.
+3. Send a message, open the Page, and try a non-sensitive photo with a vision-capable model. Run `/join` in a second terminal and verify both sessions are distinct. `/remote shutdown` should end access without closing either terminal.
 
 ### Optional Tailscale Serve mode (Linux, v0.4.0)
 
@@ -124,9 +147,11 @@ Use `repository#number` for both references, for example `library#42` and `viewe
 
 ## Update or remove
 
-**Travel mode upgrade:** Save drafts and board notes first. From the desktop run `/remote shutdown`, then `bash install.sh` from the new checkout. Run `/reload` in each idle Pi terminal **before** restarting with `bash ~/.local/share/pi-companion/app/travel.sh enable`. Leave the existing background Tailscale Serve route alone. Unlock with your passkey. Check `/remote status` and use `/join` only where needed. See [TRAVEL.md](TRAVEL.md) for removal and recovery.
+**Git installation:** Save drafts and run `/remote shutdown`. Use `pi update --extensions` (updates installed extensions) or `pi remove git:github.com/KirkDiggler/pi-companion` to uninstall. Run `/reload` in each idle terminal. When updating, reconnect and pair again. This does not erase local pages or images.
 
-**On-demand mode:** Save needed board notes and drafts first. Stop the installed hub with `/remote shutdown`, then run `bash install.sh` from the updated source and `/reload` in each terminal. Start a new hub with `/remote connect <private IPv4>` in the first terminal and pair each browser again. When upgrading **from 0.3.0 or earlier**, use `/join` once in each other terminal: the previous extension could not retain enrollment. The installer does not stop your Pi terminals or delete existing Git pages and maps. Updates refuse to replace a running hub. `pi remove "$HOME/.local/share/pi-companion/app"` unregisters the package. Reload existing terminals. Removing registration does not delete Git artifacts.
+**Managed Linux Travel Mode upgrade:** Save drafts and board notes first. From the desktop run `/remote shutdown`, then `bash install.sh` from the new checkout. Run `/reload` in each idle Pi terminal **before** restarting with `bash ~/.local/share/pi-companion/app/travel.sh enable`. Leave the existing background Tailscale Serve route alone. Unlock with your passkey. Check `/remote status` and use `/join` only where needed. See [TRAVEL.md](TRAVEL.md) for removal and recovery.
+
+**Managed Linux on-demand mode:** Save needed board notes and drafts first. Stop the installed hub with `/remote shutdown`, then run `bash install.sh` from the updated source and `/reload` in each terminal. Start a new hub with `/remote connect <private IPv4>` in the first terminal and pair each browser again. When upgrading **from 0.3.0 or earlier**, use `/join` once in each other terminal: the previous extension could not retain enrollment. The installer does not stop your Pi terminals or delete existing Git pages and maps. Updates refuse to replace a running hub. `pi remove "$HOME/.local/share/pi-companion/app"` unregisters the package. Reload existing terminals. Removing registration does not delete Git artifacts.
 
 ## Development checks
 
@@ -135,8 +160,10 @@ Use `repository#number` for both references, for example `library#42` and `viewe
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
 npm test
+npm run walk:host
+# Linux integration checks:
 npm run walk
 npm run walk:dispatch
 ```
 
-The walks install and remove the package in disposable Pi homes with a local scripted model. They require Pi, `script` and Chrome (`CHROME` overrides `/usr/bin/google-chrome`). The dispatch walk also uses Xvfb, `xauth`, a private D-Bus session, Konsole and `xwininfo`. It does not dispatch a real GitHub issue. The test fixture is not included in the installation.
+`npm run walk:host` uses Git **HEAD**, not uncommitted changes. It redirects a test Git source to an isolated local mirror, checks the installed revision, and runs paired Chrome with two Pi RPC processes, a local scripted model, and no real credentials. Set `CHROME` to override the standard Chrome executable path. The Linux integration walks additionally require `script`. The dispatch walk also uses Xvfb, `xauth`, a private D-Bus session, Konsole and `xwininfo`. It does not dispatch a real GitHub issue. The test fixture is not included in the installation.

@@ -1,6 +1,6 @@
 {
   "name": "pi-companion",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "A local, opt-in dashboard for live Pi sessions, shared artifacts and reviewed handoffs.",
   "license": "MIT",
   "private": true,
@@ -24,6 +24,7 @@
     "lineage.mjs",
     "hub.mjs",
     "phone.mjs",
+    "host.mjs",
     "devices.mjs",
     "passkeys.mjs",
     "travel.sh",
@@ -46,6 +47,7 @@
   "scripts": {
     "test": "node --test",
     "walk": "node walk.mjs",
+    "walk:host": "node host-walk.mjs",
     "walk:travel": "node travel-walk.mjs",
     "walk:dispatch": "DISPATCH_WALK=1 xvfb-run -a dbus-run-session -- node walk.mjs"
   },
@@ -54,12 +56,15 @@
     "typebox": "*"
   },
   "dependencies": {
+    "@peculiar/x509": "2.2.0",
     "@simplewebauthn/browser": "^14.2.0",
     "@simplewebauthn/server": "^14.2.1",
+    "fs-native-extensions": "1.6.0",
     "markdown-it": "15.1.1",
     "mermaid": "13.0.0",
     "parse5": "8.1.1",
     "qrcode": "1.5.4",
+    "reflect-metadata": "0.2.2",
     "sharp": "^0.35.6"
   },
   "devDependencies": {

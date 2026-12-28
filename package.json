@@ -2,6 +2,7 @@
   "name": "pi-companion",
   "version": "0.8.1",
   "description": "A local, opt-in dashboard for live Pi sessions, shared artifacts and reviewed handoffs.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "engines": {

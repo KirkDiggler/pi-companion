@@ -1,5 +1,7 @@
 # Pi Companion
 
+[MIT License](LICENSE) · [Security](SECURITY.md) · [Travel mode](TRAVEL.md)
+
 Continue a [Pi](https://pi.dev/) coding session from your phone or another browser. Your terminal keeps running the agent. You choose which sessions to share, and you can disconnect them without stopping Pi.
 
 - Follow streaming replies, switch between sessions and send a follow-up with a photo.

@@ -118,12 +118,11 @@ const model = createServer(async (req, res) => {
     const system = JSON.stringify(data.messages.filter((m) => m.role === 'system'));
     pagePrompts.push({
       text,
-      goals: ['multiple goals', 'what each question blocks', 'independent authorized work'].every(
-        (phrase) => system.includes(phrase),
-      ),
-      guided: data.messages.some(
-        (m) => m.role === 'system' && JSON.stringify(m.content).includes('companion_page'),
-      ),
+      goals: [
+        'multiple goals', 'what each question blocks', 'independent authorized work',
+        'next batch', 'requested pauses and approval boundaries', 'continues while idle',
+      ].every((phrase) => system.includes(phrase)),
+      guided: system.includes('companion_page'),
       tools:
         data.tools?.map((t) => t.function.name).filter((n) => pageCalls.some(([name]) => name === n)) ||
         [],

@@ -80,11 +80,10 @@ export async function artifactTool(session, operation, args = {}) {
   if (operation.startsWith('read_')) {
     if (!map) return { base, markdown: current.text };
     if (!doc) return { base, title: '', nodes: [], links: [] };
-    if (doc.graph) return { base, title: doc.title, ...doc.graph };
     return {
       base,
       title: doc.title,
-      custom: true,
+      ...(doc.graph || { custom: true }),
       panels: doc.panels.map(({ drawing, ...panel }) => panel),
     };
   }

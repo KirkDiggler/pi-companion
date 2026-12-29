@@ -2,18 +2,21 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { joinHub, listenLines, write } from './local.mjs';
 import { lineage } from './lineage.mjs';
-import { mapLine, questionType, replyTool, resolveQuestion } from './map-chat.mjs';
+import { linkTool, mapLine, questionType, replyTool, resolveExchange, resolveQuestion } from './map-chat.mjs';
 import { readFileSync } from 'node:fs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';
 
-type MapQuestion = { questionId: string; revision: string; panel: string; anchor: string; name: string };
+type MapPoint = { revision: string; panel: string; anchor: string; name: string };
+type MapQuestion = MapPoint & { questionId: string };
+type MapReply = MapQuestion & { replyId: string };
 type Line = {
   role: 'user' | 'assistant';
   text: string;
   image?: string;
   mapQuestion?: MapQuestion;
-  mapReply?: MapQuestion & { replyId: string };
+  mapReply?: MapReply;
+  mapLink?: MapPoint & { source: MapReply };
 };
 function line(message: any, session: string): Line | undefined {
   const mapped = mapLine(message, session);
@@ -195,6 +198,19 @@ export default function (pi: ExtensionAPI) {
       }),
     },
     {
+      name: linkTool,
+      label: 'Link prior map exchange',
+      description:
+        'Select one earlier question and reply as read-only context, not a new answer or approval. Copy questionId and replyId from reply_to_map_question. From read_shape_map use base as revision, a panels[].id as panel and its items[].id as anchor. Never infer a link from reused IDs.',
+      parameters: Type.Object({
+        questionId: Type.String(),
+        replyId: Type.String(),
+        revision: Type.String({ pattern: '^[a-f0-9]{40}$' }),
+        panel: Type.String(),
+        anchor: Type.String(),
+      }),
+    },
+    {
       name: 'read_shape_map',
       label: 'Read session map',
       description:
@@ -229,22 +245,28 @@ export default function (pi: ExtensionAPI) {
       ...definition,
       async execute(_id, args, signal, _progress, ctx) {
         if (signal?.aborted || !shared(ctx)) throw Error('No active Companion session.');
-        if (definition.name === replyTool) {
+        if (definition.name === replyTool || definition.name === linkTool) {
           const session = ctx.sessionManager.getSessionId();
-          const questions = ctx.sessionManager
-            .getBranch()
-            .filter((entry) => entry.type === 'custom_message')
-            .map((entry) => mapLine(entry, session));
-          resolveQuestion(questions, args.questionId);
+          const history = ctx.sessionManager.getBranch().map((entry) =>
+            mapLine(entry.type === 'message' ? entry.message : entry, session),
+          );
+          if (definition.name === linkTool) resolveExchange(history, args.questionId, args.replyId);
+          else resolveQuestion(history, args.questionId);
         }
         const text = await contribute({ artifact: { operation: definition.name, args } });
         if (definition.name === replyTool) {
           const mapReply = JSON.parse(text);
+          const { questionId, replyId, answer } = mapReply;
           return {
-            content: [
-              { type: 'text', text: `Answered map question ${mapReply.questionId}: ${mapReply.answer}` },
-            ],
+            content: [{ type: 'text', text: JSON.stringify({ questionId, replyId, answer }) }],
             details: { mapReply },
+          };
+        }
+        if (definition.name === linkTool) {
+          const mapLink = JSON.parse(text);
+          return {
+            content: [{ type: 'text', text: 'Linked prior exchange as context only.' }],
+            details: { mapLink },
           };
         }
         if (definition.name === 'share_image') {

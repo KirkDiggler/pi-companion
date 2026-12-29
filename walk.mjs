@@ -17,9 +17,10 @@ process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
 const starts = [];
 const pagePrompts = [];
-let imageReceipt, firstQuestionId;
+let imageReceipt, firstQuestionId, firstRevision;
 const secondQuestion = 'Can I share a <draft> preview?',
   mapAnswer = 'The reader opens the published copy.\nEdits to <draft> stay separate.',
+  laterAnswer = 'A later clarification for the first drawing only.',
   missingQuestionId = '11111111-1111-4111-8111-111111111111';
 const pageCalls = [
   ['read_page', {}],
@@ -117,38 +118,68 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
-  if (text.endsWith('Why does this go through here?'))
-    firstQuestionId = text.match(/ · questionId: ([a-f0-9-]{36})\n/)?.[1];
-  const reply = text.endsWith(secondQuestion) || text === 'Check unrelated question';
-  if (reply || text === 'Check missing question') {
-    const questionId = reply ? firstQuestionId : missingQuestionId;
-    push({
-      role: 'assistant',
-      tool_calls: [
-        {
-          index: 0,
-          id: 'call_map_reply',
-          type: 'function',
-          function: {
-            name: 'reply_to_map_question',
-            arguments: JSON.stringify({ questionId, answer: mapAnswer }),
-          },
-        },
-      ],
-    });
+  function call(id, name, args) {
+    push({ role: 'assistant', tool_calls: [{
+      index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) },
+    }] });
     push({}, 'tool_calls');
     res.end('data: [DONE]\n\n');
-    return;
   }
-  if (data.messages.at(-1).tool_call_id === 'call_map_reply') {
-    push({
-      role: 'assistant',
-      content: /unknown|ambiguous/i.test(text) ? 'Question rejected.' : 'Reply attempted.',
-    });
+  function say(content) {
+    push({ role: 'assistant', content });
     push({}, 'stop');
     res.end('data: [DONE]\n\n');
-    return;
   }
+  const resultId = data.messages.at(-1).tool_call_id;
+  const issued = text.match(/ · questionId: ([a-f0-9-]{36})\n/)?.[1];
+  if (text.endsWith('Why does this go through here?')) {
+    firstQuestionId = issued;
+    firstRevision = text.match(/Map question · ([a-f0-9]{40}) /)?.[1];
+  }
+  if (text.endsWith(secondQuestion))
+    return call('call_map_reply', 'reply_to_map_question', { questionId: firstQuestionId, answer: mapAnswer });
+  if (text.endsWith('Which guard?'))
+    return call('call_map_reply', 'reply_to_map_question', { questionId: issued, answer: 'The guard on patrol.' });
+  if (text === 'Check unrelated question' || text === 'Check missing question')
+    return call('call_map_check', 'reply_to_map_question', {
+      questionId: text === 'Check missing question' ? missingQuestionId : firstQuestionId, answer: mapAnswer,
+    });
+  if (text === 'Clarify earlier answer')
+    return call('call_map_later', 'reply_to_map_question', { questionId: firstQuestionId, answer: laterAnswer });
+  if (resultId === 'call_map_check')
+    return say(/unknown|ambiguous/i.test(text) ? 'Question rejected.' : 'Unexpected reply.');
+  if (resultId === 'call_map_reply') return say('Reply attempted.');
+  if (resultId === 'call_map_later') return say('Clarification attempted.');
+  if (text === 'Link prior exchange') return call('call_destination', 'read_shape_map', {});
+  if (resultId === 'call_destination') {
+    // Use only the tool outputs visible to this model, including the exact reply, panel and anchor IDs.
+    const output = data.messages.find((m) => m.tool_call_id === 'call_map_reply')?.content;
+    const receipt = typeof output === 'string' ? output : output?.[0].text;
+    if (!receipt?.includes('replyId')) return say('No replyId in reply tool output.');
+    const { questionId, replyId } = JSON.parse(receipt);
+    const map = JSON.parse(text);
+    const name = map.custom ? 'Reader' : 'Guard → Game';
+    const panel = map.panels?.find((p) => p.items.some((i) => i.name === name));
+    if (!panel) return say('No destination in read_shape_map.');
+    const anchor = panel.items.find((i) => i.name === name).id;
+    return call('call_link', 'link_map_exchange', {
+      questionId, replyId, revision: map.base, panel: panel.id, anchor,
+    });
+  }
+  if (['Check unrelated link', 'Check stale link', 'Check wrong panel'].includes(text)) {
+    const previous = data.messages.flatMap((m) => m.tool_calls || []).find((c) => c.id === 'call_link');
+    if (!previous) return say('Missing link call.');
+    const args = JSON.parse(previous.function.arguments);
+    if (text === 'Check stale link') args.revision = firstRevision;
+    if (text === 'Check wrong panel') args.panel = 'start';
+    return call('call_check_link', 'link_map_exchange', args);
+  }
+  if (resultId === 'call_check_link') {
+    if (/read_shape_map/.test(text)) return say('Stale link rejected.');
+    if (/Unknown map selection/.test(text)) return say('Wrong panel rejected.');
+    return say(/unknown|ambiguous/i.test(text) ? 'Link rejected.' : 'Unexpected link.');
+  }
+  if (resultId === 'call_link') return say('Link attempted.');
   const pin = text.match(/^\[Page feedback · revision ([a-f0-9]{40})\]/);
   if (pin && data.messages.at(-1).role === 'user') {
     push({ role: 'assistant', tool_calls: [{
@@ -179,7 +210,9 @@ const model = createServer(async (req, res) => {
       tools:
         data.tools
           ?.map((t) => t.function.name)
-          .filter((n) => n === 'reply_to_map_question' || pageCalls.some(([name]) => name === n)) || [],
+          .filter((n) =>
+            ['reply_to_map_question', 'link_map_exchange'].includes(n) || pageCalls.some(([name]) => name === n),
+          ) || [],
     });
   }
   if (text === 'The guard returns after play' || previous?.[1] === '4' || previous?.[1] === '5') {
@@ -959,28 +992,39 @@ try {
   await p.fill('#question', secondQuestion);
   await p.click('#askPoint');
   await p.locator('main').getByText('Reply attempted.', { exact: true }).waitFor();
-  const replyButton = p.locator('main article.assistant .pointRef');
+  const replyButton = p.locator('main article.assistant .pointRef').filter({ hasText: /^reply ·/ });
+  const priorButton = p.locator('main article.assistant .pointRef').filter({ hasText: /^prior exchange ·/ });
   await replyButton.click();
-  const checkMapReply = async () => {
+  const checkMapReply = async (clarified = false) => {
     const threads = p.locator('#threads > div');
     await threads.nth(1).waitFor();
     assert.equal(await threads.count(), 2);
     assert.deepEqual(await threads.first().locator('p').allTextContents(), [
       'Why does this go through here?',
       mapAnswer,
+      ...(clarified ? [laterAnswer] : []),
     ]);
     assert.deepEqual(await threads.last().locator('p').allTextContents(), [secondQuestion]);
     assert.equal(await p.locator('#threads draft, main article draft').count(), 0);
-    assert.equal(await replyButton.count(), 1);
-    assert.equal(await p.locator('main article.assistant .pointRef + p').textContent(), mapAnswer);
+    assert.equal(await replyButton.count(), clarified ? 2 : 1);
+    assert.equal(await p.locator('main article.assistant .pointRef + p').first().textContent(), mapAnswer);
   };
   await checkMapReply();
   await p.locator('#pointPanel').screenshot({ path: '.superpowers/map-reply.png' });
-  // Replay the same receipt: neither the map nor chat should show a second copy.
-  await p.evaluate(() => {
-    const reply = views.get(active).refs.find((ref) => ref.kind === 'reply');
-    transcript({ append: { role: 'assistant', text: reply.body, mapReply: reply } });
+  // Replay receipts only from the paired browser stream, not from the relay or session store.
+  const snapshot = () => p.evaluate(async () => {
+    const res = await fetch('/events/' + active, { headers: headers() });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let data = '';
+    while (!data.includes('\n')) {
+      const { done, value } = await reader.read();
+      if (done) throw Error('Missing snapshot');
+      data += value;
+    }
+    await reader.cancel();
+    return JSON.parse(data.split('\n')[0]).history;
   });
+  await p.evaluate((append) => transcript({ append }), (await snapshot()).find((line) => line.mapReply));
   await checkMapReply();
   await b.type('Check missing question');
   await b.expect(/Question rejected/);
@@ -1015,6 +1059,47 @@ try {
   await p.locator('[data-panel="preview"]').click();
   await p.locator('.shape [data-anchor="document--reader"]').click();
   assert.equal(await p.locator('#threads > div').count(), 0);
+  await p.locator('.shape [data-anchor="reader"]').click();
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  await b.type('Link prior exchange');
+  assert.equal(await b.expect(/Link attempted|No replyId|No destination/), 'Link attempted');
+  const prior = p.locator('#threads .priorExchange');
+  const checkPrior = async () => {
+    await prior.waitFor();
+    assert.equal(await p.locator('#threads > div').count(), 1);
+    assert.equal(await priorButton.count(), 1);
+    assert.deepEqual(await prior.locator('p').allTextContents(), ['Why does this go through here?', mapAnswer]);
+    assert.equal(await prior.locator('draft, textarea, input, form').count(), 0);
+    assert.match(await prior.innerText(), /Prior exchange · context only/);
+    assert.match(await prior.locator('button').innerText(), new RegExp(v1.slice(0, 7)));
+  };
+  await checkPrior();
+  await p.locator('#pointPanel').screenshot({ path: '.superpowers/map-prior.png' });
+  await b.type('Check stale link');
+  await b.expect(/Stale link rejected/);
+  await b.type('Check wrong panel');
+  await b.expect(/Wrong panel rejected/);
+  await b.type('Clarify earlier answer');
+  await b.expect(/Clarification attempted/);
+  await checkPrior();
+  // Reorder the browser snapshot and replay the link; only one historical card should survive.
+  const history = await snapshot();
+  await p.evaluate((history) => transcript({ history }), history.filter((line) => line.text !== mapAnswer));
+  assert.equal(await prior.count(), 0, 'A missing source reply cannot be replaced by a later one');
+  await p.evaluate((lines) => {
+    transcript({ history: lines.toReversed(), append: lines.find((line) => line.mapLink) });
+  }, history);
+  await checkPrior();
+  await p.evaluate((history) => transcript({ history }), history);
+  await prior.locator('button').click();
+  await p.getByText(/Revision 1 · Earlier/).waitFor();
+  assert(p.url().endsWith(`${v1}/preview/document--reader`));
+  await checkMapReply(true);
+  await p.click('#latest');
+  await p.locator('[data-panel="preview"]').click();
+  await p.locator('.shape [data-anchor="document--reader"]').click();
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  console.log('PASS pinned prior exchange, stale/wrong target rejection, replay and later reply isolation');
   const legacy = `Map question · ${v2} / preview / document--reader\nDocument preview\nDocument → Reader\nContext\n\nOlder question?`;
   assert.equal(await api('/send/' + bId, legacy), 202);
   await p.locator('#threads').getByText('Older question?', { exact: true }).waitFor();
@@ -1099,7 +1184,7 @@ try {
   assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
   assert.deepEqual(
     pagePrompts[1].tools.sort(),
-    [...pageCalls.map(([name]) => name), 'reply_to_map_question'].sort(),
+    [...pageCalls.map(([name]) => name), 'reply_to_map_question', 'link_map_exchange'].sort(),
   );
   await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
   const sharedPreview = p.locator('#document img[alt="Castle screenshot detail"]');
@@ -1116,10 +1201,15 @@ try {
   await p.getByText(/New revision available/).waitFor();
   assert.equal(await p.inputValue('#question'), 'Which guard?');
   assert.equal(await p.innerText('#mapTitle'), 'Patrol and play');
-  await p.click('#latest');
+  await p.click('#askPoint');
+  await p.locator('main').getByText('Reply attempted.', { exact: true }).waitFor();
+  await a.type('Link prior exchange');
+  await a.expect(/Link attempted/);
+  await priorButton.click();
   await p.getByText('Return to patrol', { exact: true }).waitFor();
+  assert.deepEqual(await prior.locator('p').allTextContents(), ['Which guard?', 'The guard on patrol.']);
   console.log(
-    'PASS connected-only page guidance, native tools, selectable map and in-progress question on revision change',
+    'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
   // The Pi clone copies its branch but gets a new session ID. Enrollment must still be explicit.
   a.reset();
@@ -1138,8 +1228,12 @@ try {
   await p.click('#openMap');
   await p.getByText('Return to patrol', { exact: true }).waitFor();
   await p.locator('.shape [data-anchor="guard--game"]').click();
+  await a.type('Check unrelated link');
+  await a.expect(/Link rejected/);
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  assert.equal(await priorButton.count(), 0);
   console.log(
-    'PASS real Pi /clone stays private until /join then restores Page and current selectable Shape Map',
+    'PASS /clone restores the drawing on /join but does not inherit or authorize exchange links',
   );
   a.child.stdin.write('\x03');
   await sleep(150);
@@ -1158,9 +1252,13 @@ try {
   await card('Rules').click();
   const rejoinedId = await card('Rules').getAttribute('data-id');
   assert.notEqual(rejoinedId, bId);
-  await replyButton.click();
-  await checkMapReply();
-  console.log('PASS map answer restored once from the Pi branch after reload');
+  await priorButton.click();
+  await checkPrior();
+  await p.reload();
+  await checkPrior();
+  await prior.locator('button').click();
+  await checkMapReply(true);
+  console.log('PASS map replies and prior exchange restored once after Pi and browser reload');
   await b.type('/new');
   await card('Web Client').waitFor();
   assert.equal(await api('/send/' + rejoinedId, 'not delivered'), 410);

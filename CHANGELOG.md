@@ -4,7 +4,7 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
-- Pi can answer a specific Shape Map question in place. Open the chat reference to see the exchange on the original revision.
+- Pi can answer a specific Shape Map question in place and link a selected prior exchange to a revised drawing. The link shows read-only context, not a new answer or approval. **View original** returns to the source revision.
 
 - Shared sessions now receive guidance to track outcomes, evidence and which goals need your input.
 

@@ -1,7 +1,7 @@
 // Import only the shape-map vocabulary. Never serve the author's HTML, scripts or CSS.
 import { randomUUID } from 'node:crypto';
 import { parse } from 'parse5';
-import { resolveQuestion } from './map-chat.mjs';
+import { resolveExchange, resolveQuestion } from './map-chat.mjs';
 import { read, save } from './artifact.mjs';
 const attr = (n, k) => n?.attrs?.find((a) => a.name === k)?.value || '';
 const kids = (n) => n?.childNodes || [];
@@ -170,22 +170,29 @@ export async function point(session, revision, request) {
   ].join('\n');
 }
 
-export async function replyToMapQuestion(session, history, { questionId, answer }) {
-  if (typeof answer !== 'string' || !answer.trim() || answer.length > 4000)
-    throw Error('Enter a map answer of up to 4000 characters.');
-  const { revision, panel, anchor, name } = resolveQuestion(history, questionId);
-  // A question may have been asked on an earlier drawing. Never substitute today's selection.
+// A question may have been asked on an earlier drawing. Never substitute today's selection.
+async function checkOriginal(session, { revision, panel, anchor, name }) {
   const doc = await loadMap(session, revision);
   if (selection(doc, panel, anchor).name !== name)
     throw Error('Unknown map selection for this question.');
-  return {
-    session,
-    questionId,
-    revision,
-    panel,
-    anchor,
-    name,
-    replyId: randomUUID(),
-    answer: answer.trim(),
-  };
+}
+
+export async function replyToMapQuestion(session, history, { questionId, answer }) {
+  if (typeof answer !== 'string' || !answer.trim() || answer.length > 4000)
+    throw Error('Enter a map answer of up to 4000 characters.');
+  const question = resolveQuestion(history, questionId);
+  await checkOriginal(session, question);
+  return { ...question, session, replyId: randomUUID(), answer: answer.trim() };
+}
+
+export async function linkMapExchange(session, history, { questionId, replyId, revision, panel, anchor }) {
+  const source = resolveExchange(history, questionId, replyId);
+  await checkOriginal(session, source);
+  const doc = await loadMap(session);
+  if (!revision || revision !== doc.current)
+    throw Error('Use read_shape_map and select a point on the current revision.');
+  if (revision === source.revision) throw Error('Choose an exchange from an earlier drawing.');
+  const { name } = selection(doc, panel, anchor);
+  // Pin IDs, not a summary. The browser quotes the two original lines from this branch.
+  return { session, source, revision, panel, anchor, name };
 }

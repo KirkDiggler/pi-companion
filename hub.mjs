@@ -11,8 +11,8 @@ import { read, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
 import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
-import { loadMap, point, replyToMapQuestion } from './shape.mjs';
-import { replyTool } from './map-chat.mjs';
+import { linkMapExchange, loadMap, point, replyToMapQuestion } from './shape.mjs';
+import { linkTool, replyTool } from './map-chat.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -262,11 +262,11 @@ const server = createServer((socket) => {
       const job =
         operation === 'share_image'
           ? shareImage(entry.session, args)
-          : readySession(entry.id).then((session) =>
-              operation === replyTool
-                ? replyToMapQuestion(session, entry.history, args)
-                : artifactTool(session, operation, args),
-            );
+          : readySession(entry.id).then((session) => {
+              if (operation === replyTool) return replyToMapQuestion(session, entry.history, args);
+              if (operation === linkTool) return linkMapExchange(session, entry.history, args);
+              return artifactTool(session, operation, args);
+            });
       job
         .then((result) => {
           write(socket, { ack: msg.contribution, notice: JSON.stringify(result) });

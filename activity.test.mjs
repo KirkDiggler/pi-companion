@@ -41,7 +41,7 @@ test('only an explicit artifact acknowledgement establishes landed, unchanged or
   assert.equal(a.view().latest, 'Page update outcome unknown');
 });
 
-test('interruptions preserve honest unknown result; later generic success does not erase it', () => {
+test('interruptions preserve unknown across generic results, until an artifact result or reset', () => {
   const a = activity();
   a.start('a', 'update_shape_map');
   a.start('b', 'read_page');
@@ -50,8 +50,33 @@ test('interruptions preserve honest unknown result; later generic success does n
   a.start('c', 'bash');
   a.end('c', false);
   assert.equal(a.view().latest, 'Map update outcome unknown');
+  a.start('d', 'bash');
+  a.end('d', true);
+  assert.equal(a.view().latest, 'Map update outcome unknown');
+  a.start('e', 'update_page');
+  a.ack('e', true);
+  a.end('e', false);
+  assert.equal(a.view().latest, 'Page updated');
+  a.start('f', 'bash');
+  a.end('f', true);
+  assert.equal(a.view().latest, 'Tool failed');
   a.reset();
   assert.deepEqual(a.view(), { active: [], latest: null });
+  a.start('g', 'bash');
+  assert.deepEqual(a.view().active, ['Tool 1']);
+});
+
+test('a generic failure cannot erase a Page unknown, and reset clears it', () => {
+  const a = activity();
+  a.start('page', 'update_page');
+  a.end('page', true);
+  a.start('tool', 'bash');
+  a.end('tool', true);
+  assert.equal(a.view().latest, 'Page update outcome unknown');
+  a.reset();
+  a.start('tool', 'bash');
+  a.end('tool', true);
+  assert.equal(a.view().latest, 'Tool failed');
 });
 
 test('stale and malformed acknowledgements cannot assert success', () => {

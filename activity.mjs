@@ -10,7 +10,7 @@ export function activity() {
       latest = call.ack === true ? `${subject} updated` :
         call.ack === false ? `${subject} unchanged` :
         call.ack === 'failed' ? `${subject} update failed` : `${subject} update outcome unknown`;
-    } else if (error) latest = 'Tool failed';
+    } else if (error && !latest?.endsWith(' update outcome unknown')) latest = 'Tool failed';
   }
   return {
     start(id, name) { calls.set(id, { label: label(name), number: ++next }); },

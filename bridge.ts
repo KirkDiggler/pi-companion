@@ -64,7 +64,7 @@ export default function (pi: ExtensionAPI) {
   const work = activity();
   const state = () => {
     const activity = work.view();
-    return { running, waiting, draft, tools: activity.active, activity };
+    return { running, waiting, draft, activity };
   };
   const name = (ctx: ExtensionContext) =>
     ctx.sessionManager.getSessionName()?.trim() ||

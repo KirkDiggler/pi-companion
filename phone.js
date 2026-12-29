@@ -137,7 +137,7 @@ function paintActivity() {
   if (!connected || !loaded) {
     if (active && workActivity) {
       add(activeWork.length
-        ? 'Connection lost · active work outcome unknown' : 'Connection lost · activity unavailable');
+        ? 'Connection lost · activity not visible until reconnect' : 'Connection lost · activity unavailable');
       if (resultLabels.has(workActivity.latest)) add('Last known · ' + workActivity.latest);
     }
   } else {

@@ -1083,6 +1083,7 @@ try {
   );
   await p.locator('#drawing').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await p.screenshot({ path: '.superpowers/focused.png' });
+  // Guard against duplicated user messages; individual message contents are asserted elsewhere.
   assert.equal(await p.locator('main article.user').count(), launchTest ? 5 : 4);
   await p.fill('#question', 'Why does this go through here?');
   await p.screenshot({ path: '.superpowers/selection.png' });
@@ -1666,9 +1667,47 @@ try {
   await a.type('Exercise activity unchanged');
   await p.locator('#workActivity').getByText('Page unchanged').waitFor();
   await a.expect(/Activity fixture finished/);
+  // Observe the real roster stream throughout a tool call: only changes to card state
+  // should broadcast, while the session stream continues to show activity.
+  await p.evaluate(async () => {
+    const response = await fetch('/events', { headers: headers() });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    window.rosterReader = reader;
+    window.rosterEvents = [];
+    const read = async () => {
+      let pending = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        const lines = (pending + value).split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          const data = JSON.parse(line);
+          if (data?.sessions) window.rosterEvents.push(data.sessions);
+        }
+      }
+    };
+    void read();
+  });
+  await p.waitForFunction(() => window.rosterEvents.length > 0);
   await a.type('Exercise activity unknown');
   await p.locator('#workActivity').getByText(/Working · Page update [0-9]+/).waitFor();
+  await p.evaluate(() => {
+    connected = false;
+    paintActivity();
+  });
+  await p.locator('#workActivity').getByText('Connection lost · activity not visible until reconnect', { exact: true }).waitFor();
+  await p.evaluate(() => { connected = true; paintActivity(); });
   await p.locator('#workActivity').getByText('Page update outcome unknown').waitFor({ timeout: 9000 });
+  await a.expect(/Activity fixture finished/);
+  await p.waitForFunction(() => window.rosterEvents.length > 1 && !window.rosterEvents.at(-1).find((s) => s.name === 'Castle').running);
+  const rosterEvents = await p.evaluate(async () => {
+    await window.rosterReader.cancel();
+    return window.rosterEvents;
+  });
+  assert(rosterEvents.every((sessions) => sessions.every((s) => !('tools' in s))), 'roster omits tool state');
+  for (let i = 1; i < rosterEvents.length; i++)
+    assert.notDeepEqual(rosterEvents[i], rosterEvents[i - 1], 'unchanged card state must not rebroadcast');
   await p.setViewportSize({ width: 320, height: 700 });
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await p.locator('#workActivity').scrollIntoViewIfNeeded();

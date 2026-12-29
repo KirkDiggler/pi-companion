@@ -133,6 +133,16 @@
         margin: auto;
         padding: 0 16px;
       }
+      #workActivity {
+        width: min(100%, 850px);
+        margin: 10px auto;
+        padding: 0 16px;
+        color: var(--dim);
+        font-size: 13px;
+        overflow-wrap: anywhere;
+      }
+      #workActivity strong { color: var(--mint); }
+      #workActivity span { display: block; margin: 3px 0; }
       article {
         margin: 20px 0;
       }
@@ -655,6 +665,7 @@
     <div id="live" hidden>
       <main></main>
       <div id="draft"></div>
+      <div id="workActivity" role="status" aria-live="polite" hidden></div>
       <footer>
         <div id="attachment" class="row" hidden>
           <img alt="Selected photo preview" />

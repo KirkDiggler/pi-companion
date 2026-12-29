@@ -20,6 +20,7 @@ test('the distribution includes the dashboard and relay but no trial state, test
     'bridge.ts',
     'local.mjs',
     'lineage.mjs',
+    'activity.mjs',
     'hub.mjs',
     'index.html',
     'diagram.html',

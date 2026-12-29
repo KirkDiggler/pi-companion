@@ -3,6 +3,7 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { joinHub, listenLines, write } from './local.mjs';
 import { lineage } from './lineage.mjs';
 import { linkTool, mapLine, questionType, replyTool, resolveExchange, resolveQuestion } from './map-chat.mjs';
+import { activity } from './activity.mjs';
 import { readFileSync } from 'node:fs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';
@@ -60,8 +61,8 @@ export default function (pi: ExtensionAPI) {
   let running = false,
     waiting = false,
     draft: Line | undefined;
-  const tools = new Map<string, string>();
-  const state = () => ({ running, waiting, draft, tools: [...tools.values()] });
+  const work = activity();
+  const state = () => ({ running, waiting, draft, tools: work.view().active, activity: work.view() });
   const name = (ctx: ExtensionContext) =>
     ctx.sessionManager.getSessionName()?.trim() ||
     'Unnamed · ' + ctx.sessionManager.getSessionId().slice(-6);
@@ -88,6 +89,8 @@ export default function (pi: ExtensionAPI) {
     clearTimeout(retry);
     retry = undefined;
     if (!shutdown) enrolled = undefined;
+    if (shutdown) work.interrupt();
+    else work.reset();
     epoch++;
     joining = false;
     const old = socket;
@@ -103,6 +106,8 @@ export default function (pi: ExtensionAPI) {
     leave(ctx);
   });
   pi.on('session_tree', (_, ctx) => leave(ctx));
+  pi.on('session_switch', (_, ctx) => leave(ctx));
+  pi.on('session_branch', (_, ctx) => leave(ctx));
   // Pi still rejects prompts while it awaits session_compact handlers. After success,
   // release on observed idle or the next run (including pre-run automatic compaction).
   let manualCompaction = false;
@@ -135,7 +140,7 @@ export default function (pi: ExtensionAPI) {
         case 'agent_end':
           running = false;
           draft = undefined;
-          tools.clear();
+          work.interrupt();
           break;
         case 'ui_prompt_start':
           waiting = true;
@@ -144,10 +149,10 @@ export default function (pi: ExtensionAPI) {
           waiting = false;
           break;
         case 'tool_execution_start':
-          tools.set(event.toolCallId, event.toolName);
+          work.start(event.toolCallId, event.toolName);
           break;
         case 'tool_execution_end':
-          tools.delete(event.toolCallId);
+          work.end(event.toolCallId, event.isError);
           break;
         case 'message_update':
           draft = line(event.message, ctx.sessionManager.getSessionId());
@@ -263,7 +268,17 @@ export default function (pi: ExtensionAPI) {
           if (definition.name === linkTool) resolveExchange(history, args.questionId, args.replyId);
           else resolveQuestion(history, args.questionId);
         }
-        const text = await contribute({ artifact: { operation: definition.name, args } });
+        let text: string;
+        try {
+          text = await contribute({ artifact: { operation: definition.name, args } });
+          if (definition.name === 'update_page' || definition.name === 'update_shape_map') {
+            const result = JSON.parse(text);
+            if (typeof result.changed === 'boolean') work.ack(_id, result.changed);
+          }
+        } catch (error: any) {
+          if (error?.acknowledged) work.ack(_id, 'failed');
+          throw error;
+        }
         if (definition.name === replyTool) {
           const mapReply = JSON.parse(text);
           const { questionId, replyId, answer } = mapReply;
@@ -337,7 +352,7 @@ When showing a local screenshot or mockup to the user, use share_image with its 
       contributions.set(contribution, (event) => {
         clearTimeout(timer);
         contributions.delete(contribution);
-        if (event.problem) reject(Error(event.notice));
+        if (event.problem) reject(Object.assign(Error(event.notice), { acknowledged: true }));
         else resolve(event.notice);
       });
       write(peer, { contribution, ...payload });
@@ -422,12 +437,13 @@ When showing a local screenshot or mockup to the user, use share_image with its 
       socket = peer;
       let joined = false;
       let rejection: string | undefined;
-      tools.clear();
+      if (!resuming) work.reset();
       draft = undefined;
       running = waiting = false;
       peer.on('close', () => {
         if (socket !== peer) return;
         socket = undefined;
+        work.interrupt();
         ctx.ui.setStatus('phone', undefined);
         if (enrolled && !rejection) {
           if (joined) ctx.ui.notify('Companion offline. Waiting for the dashboard to return.', 'info');

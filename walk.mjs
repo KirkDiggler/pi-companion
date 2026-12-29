@@ -277,6 +277,29 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  if (text === 'Exercise activity failure' || text === 'Exercise activity unchanged' ||
+      text === 'Exercise activity unknown' || data.messages.at(-1).tool_call_id === 'activity_read_unknown' ||
+      data.messages.at(-1).tool_call_id === 'activity_read' ||
+      data.messages.at(-1).tool_call_id === 'activity_update') {
+    const prior = data.messages.at(-1).tool_call_id;
+    if (prior === 'activity_update') {
+      push({ role: 'assistant', content: 'Activity fixture finished.' });
+      push({}, 'stop');
+    } else {
+      const fail = text === 'Exercise activity failure';
+      const read = text === 'Exercise activity unchanged' || text === 'Exercise activity unknown';
+      const unknown = text === 'Exercise activity unknown' || prior === 'activity_read_unknown';
+      const args = read ? {} : fail
+        ? { base: 'new', markdown: '# Private fixture', summary: 'private fixture summary' }
+        : { base: JSON.parse(text).base, markdown: JSON.parse(text).markdown,
+          summary: unknown ? 'Activity unknown fixture' : 'Unchanged fixture' };
+      push({ role: 'assistant', tool_calls: [{ index: 0, id: read ? (unknown ? 'activity_read_unknown' : 'activity_read') : 'activity_update',
+        type: 'function', function: { name: read ? 'read_page' : 'update_page', arguments: JSON.stringify(args) } }] });
+      push({}, 'tool_calls');
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (text === 'Only one guard joins the game' || previous) {
     const index = previous ? Number(previous[1]) + 1 : 0;
     if (index === pageCalls.length) {
@@ -571,6 +594,14 @@ try {
     await t.expect(new RegExp('Pi Companion ' + release.replaceAll('.', '\\.')));
   }
   console.log('PASS four open Pi terminals picked up the new package version after /reload');
+  // Disposable fixture only: withhold one successful acknowledgement past the bridge timeout.
+  // The unchanged operation may have landed, so the client must report unknown, not failed.
+  const fixtureHub = packagePath + '/hub.mjs';
+  const hubSource = readFileSync(fixtureHub, 'utf8');
+  const marker = '.then((result) => {';
+  assert.equal(hubSource.split(marker).length, 2);
+  writeFileSync(fixtureHub, hubSource.replace(marker, `.then(async (result) => {
+          if (args?.summary === 'Activity unknown fixture') await new Promise((r) => setTimeout(r, 6500));`));
   if (launchTest) {
     mkdirSync(root + '/worker/extensions', { recursive: true });
     copyFileSync(root + '/0/models.json', root + '/worker/models.json');
@@ -1357,6 +1388,24 @@ try {
   console.log(
     'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
+  await p.click('#backChat');
+  await p.locator('#workActivity').getByText('Map updated').waitFor();
+  await a.type('Exercise activity failure');
+  await p.locator('#workActivity').getByText('Page update failed').waitFor();
+  assert(!/private fixture/.test(await p.locator('#workActivity').innerText()));
+  await a.expect(/Activity fixture finished/);
+  await a.type('Exercise activity unchanged');
+  await p.locator('#workActivity').getByText('Page unchanged').waitFor();
+  await a.expect(/Activity fixture finished/);
+  await a.type('Exercise activity unknown');
+  await p.locator('#workActivity').getByText(/Working · Page update [0-9]+/).waitFor();
+  await p.locator('#workActivity').getByText('Page update outcome unknown').waitFor({ timeout: 9000 });
+  await p.setViewportSize({ width: 320, height: 700 });
+  assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await p.locator('#workActivity').scrollIntoViewIfNeeded();
+  await p.screenshot({ path: '.superpowers/activity.png' });
+  await p.setViewportSize({ width: 390, height: 820 });
+  console.log('PASS activity Map updated, Page failure, unchanged and lost acknowledgement unknown, safe labels and 320px screenshot');
   // The Pi clone copies its branch but gets a new session ID. Enrollment must still be explicit.
   a.reset();
   await a.type('/clone');

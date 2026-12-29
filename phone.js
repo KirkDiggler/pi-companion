@@ -112,7 +112,36 @@ let roster = [],
   connected = false,
   loaded = false,
   chatStream,
-  waiting = false;
+  waiting = false,
+  workActivity;
+const activityLabel = /^(?:Tool|Page update|Map update) [1-9][0-9]{0,14}$/;
+const resultLabels = new Set([
+  'Tool failed', 'Page updated', 'Page unchanged', 'Page update failed', 'Page update outcome unknown',
+  'Map updated', 'Map unchanged', 'Map update failed', 'Map update outcome unknown',
+]);
+function paintActivity() {
+  const box = $('#workActivity');
+  box.replaceChildren();
+  const activeWork = Array.isArray(workActivity?.active)
+    ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
+  const add = (text, bold = false) => {
+    const node = document.createElement(bold ? 'strong' : 'span');
+    node.textContent = text;
+    box.append(node);
+  };
+  if (!connected || !loaded) {
+    if (active && workActivity) {
+      add(activeWork.length
+        ? 'Connection lost · active work outcome unknown' : 'Connection lost · activity unavailable');
+      if (resultLabels.has(workActivity.latest)) add('Last known · ' + workActivity.latest);
+    }
+  } else {
+    if (activeWork.length) add('Working · ' + activeWork.join(' · '), true);
+    else if (selected()?.running) add('Pi is working', true);
+    if (resultLabels.has(workActivity?.latest)) add(workActivity.latest);
+  }
+  box.hidden = !box.hasChildNodes();
+}
 function headers() {
   return { Authorization: 'Bearer ' + sessionStorage.getItem('access') };
 }
@@ -144,6 +173,7 @@ function controls() {
   $('#composer button').disabled =
     !connected || !current || !loaded || waiting || current.waiting || views.get(active)?.sending;
   $('#composer button').textContent = current?.running ? 'Follow up' : 'Send';
+  paintActivity();
   $('#status').textContent = !connected
     ? 'Disconnected'
     : !active
@@ -176,7 +206,7 @@ function paintRoster() {
       status.textContent = s.waiting
         ? 'Waiting at terminal'
         : s.running
-          ? ['Working', ...s.tools].join(' · ')
+          ? 'Working'
           : 'Ready';
       if (views.get(s.id)?.text || views.get(s.id)?.photo) status.textContent += ' · Draft';
       label.append(status);
@@ -207,6 +237,7 @@ function transcript(data) {
   if ($('#draft .photo')) clearImages($('#draft'));
   $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
   loaded = true;
+  workActivity = data.activity;
   waiting = data.waiting;
   controls();
   if (!$('#live').hidden) {
@@ -293,6 +324,7 @@ function navigate() {
     clearImages();
     chatStream?.abort();
     loaded = waiting = false;
+    workActivity = undefined;
     active = next;
     $('main').replaceChildren();
     $('#draft').replaceChildren();

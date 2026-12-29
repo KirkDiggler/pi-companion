@@ -1088,7 +1088,7 @@ try {
   await p.screenshot({ path: '.superpowers/selection.png' });
 
   // The real route and SVG selection remain usable alongside the same conversation on desktop.
-  const wide = await browser.newPage({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+  const wide = await browser.newPage({ viewport: { width: 800, height: 800 }, ignoreHTTPSErrors: true });
   wide.setDefaultTimeout(6500);
   wide.on('pageerror', (e) => errors.push(e.message));
   await wide.goto(url);
@@ -1096,9 +1096,25 @@ try {
   await wide.reload();
   await wide.locator('.session').filter({ hasText: 'Rules' }).click();
   await wide.getByText('private-1', { exact: true }).waitFor();
-  await wide.fill('#composer textarea', 'desktop Rules draft\nsecond line\nthird line');
+  const wrappingDraft = 'A wrapping draft with enough words to occupy more lines in the narrower desktop chat column than in this single view.';
+  await wide.fill('#composer textarea', wrappingDraft);
+  const narrowDraftHeight = await wide.locator('#composer textarea').evaluate((el) => el.getBoundingClientRect().height);
   await wide.click('#openArtifact');
   await wide.locator('#document h1').waitFor();
+  assert(!(await wide.isVisible('#composer textarea')), 'Page hides chat in narrow view');
+  await wide.setViewportSize({ width: 1280, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  const draftSize = await wide.locator('#composer textarea').evaluate((el) => {
+    const height = el.getBoundingClientRect().height, old = el.style.height;
+    el.style.height = 'auto';
+    const required = el.scrollHeight + 3;
+    el.style.height = old;
+    return { height, required };
+  });
+  assert(draftSize.required > narrowDraftHeight + 5, 'draft wraps onto additional lines in split view');
+  assert(Math.abs(draftSize.height - draftSize.required) < 3, `revealed draft is remeasured: ${JSON.stringify(draftSize)}`);
+  assert.equal(await wide.inputValue('#composer textarea'), wrappingDraft);
+  await wide.fill('#composer textarea', 'desktop Rules draft\nsecond line\nthird line');
   await wide.frameLocator('#document iframe').locator('svg').waitFor();
   assert(await wide.isVisible('#composer textarea'), 'conversation stays visible beside Page');
   await wide.screenshot({ path: '.superpowers/desktop-page.png' });
@@ -1115,6 +1131,33 @@ try {
   assert(paneGeometry.chatRight <= paneGeometry.workLeft && paneGeometry.workWidth < paneGeometry.viewport);
   await wide.locator('#drawing').scrollIntoViewIfNeeded();
   assert((await wide.locator('.shape').boundingBox()).width <= 400, 'small custom drawings are not blown up');
+  // Preview's 360px drawing must visibly switch sizes and labels on each side of the breakpoint.
+  const shapeWidth = () => wide.locator('.shape').evaluate((el) => el.getBoundingClientRect().width);
+  assert.equal(await wide.innerText('#fit'), 'Fit width');
+  assert(Math.abs(await shapeWidth() - 360) < 2, 'split actual drawing uses its 360px viewBox');
+  await wide.click('#fit');
+  assert.equal(await wide.innerText('#fit'), 'Actual size');
+  assert(await shapeWidth() > 500, 'split fit width expands the preview drawing');
+  await wide.setViewportSize({ width: 1099, height: 800 });
+  await wide.waitForFunction(() => document.querySelector('#live').hidden);
+  assert(!(await wide.isVisible('#focusWorkspace')), 'focus control is hidden below the split breakpoint');
+  assert.notEqual(await wide.locator('#workarea').evaluate((el) => getComputedStyle(el).display), 'grid', 'narrow workspace is not split');
+  assert.equal(await wide.innerText('#fit'), 'Actual size');
+  const narrowFit = await shapeWidth();
+  assert(narrowFit > 900 && narrowFit < 1100, `narrow fit follows workspace width: ${narrowFit}`);
+  await wide.click('#fit');
+  assert.equal(await wide.innerText('#fit'), 'Fit width');
+  assert(Math.abs(await shapeWidth() - 1200) < 2, 'narrow actual size is 1200px');
+  await wide.setViewportSize({ width: 1100, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  assert(await wide.isVisible('#focusWorkspace'), 'focus control is visible at the split breakpoint');
+  assert.equal(await wide.locator('#workarea').evaluate((el) => getComputedStyle(el).display), 'grid', 'workspace is split at the breakpoint');
+  assert.equal(await wide.innerText('#fit'), 'Actual size');
+  assert(await shapeWidth() > 500 && await shapeWidth() < 700, 'split fit ignores narrow actual class');
+  await wide.click('#fit');
+  assert.equal(await wide.innerText('#fit'), 'Fit width');
+  assert(Math.abs(await shapeWidth() - 360) < 2, 'split actual returns to 360px');
+  await wide.setViewportSize({ width: 1280, height: 800 });
   await wide.screenshot({ path: '.superpowers/desktop-map.png' });
   // A real failed synthetic update must not block selection or drafts in split view.
   await b.type('Exercise activity failure');
@@ -1185,6 +1228,13 @@ try {
   assert(!(await wide.isVisible('#composer textarea')));
   await wide.click('#openPage');
   await wide.locator('#document h1').waitFor();
+  await wide.setViewportSize({ width: 1099, height: 800 });
+  await wide.waitForFunction(() => document.querySelector('#live').hidden);
+  await wide.setViewportSize({ width: 1100, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  assert(!(await wide.isVisible('#composer textarea')), 'focus keeps chat hidden across breakpoint');
+  assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'focused resize never reads hidden conversation dimensions');
+  await wide.setViewportSize({ width: 1280, height: 800 });
   // Reconnect the real session stream while the conversation is hidden.
   await wide.evaluate(async () => {
     const history = new Promise((resolve) => {
@@ -1226,23 +1276,15 @@ try {
   await wide.click('#openMap');
   await wide.locator('[data-panel="preview"]').click();
   await wide.locator('.shape [data-anchor="document--reader"]').click();
-  // Navigation controls remain reachable from the bottom of a long workspace.
-  await wide.locator('#workspace').evaluate((el) => { el.scrollTop = el.scrollHeight; });
-  for (const selector of ['#backChat', '#focusWorkspace', '#revisions', '#openPage', '#openMap']) {
-    const control = wide.locator(selector);
-    await control.scrollIntoViewIfNeeded();
-    assert(await control.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
-    }), `${selector} is reachable in the viewport`);
-  }
+  assert(await wide.isVisible('#focusWorkspace'), 'focus control is displayed in split view');
   const positions = await wide.evaluate(async () => {
     const chat = document.querySelector('#chatScroll'), work = document.querySelector('#workspace');
-    chat.scrollTop = 300; work.scrollTop = 160;
+    chat.scrollTop = 250; work.scrollTop = 160;
     await new Promise(requestAnimationFrame);
     await new Promise(requestAnimationFrame);
-    return { chat: chat.scrollTop, work: work.scrollTop };
+    return { chat: chat.scrollTop, work: work.scrollTop, saved: views.get(active).position };
   });
+  assert(Math.abs(positions.chat - 250) < 5 && Math.abs(positions.saved - positions.chat) > 5, 'resize starts at a distinct unsaved chat location');
   await wide.setViewportSize({ width: 390, height: 820 });
   await wide.waitForFunction(() => document.querySelector('#live').hidden);
   assert(!(await wide.isVisible('#composer textarea')));

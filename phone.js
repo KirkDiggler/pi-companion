@@ -238,6 +238,7 @@ function paintRoster() {
   $('#origin').textContent = item ? 'Session · ' + item.name : '';
   controls();
 }
+// Keep in sync with the split-view media query in index.html.
 const wideLayout = matchMedia('(min-width: 1100px)');
 const workarea = $('#workarea'), chatScroll = $('#chatScroll');
 let artifactOpen = false, workspacePosition = 0, chatPosition = 0;
@@ -270,7 +271,10 @@ wideLayout.addEventListener('change', () => {
   if (!active || !artifactOpen) return;
   $('#live').hidden = !wideLayout.matches;
   if (wideLayout.matches) {
-    if (chatVisible()) chatScroll.scrollTop = views.get(active)?.position ?? chatPosition;
+    if (chatVisible()) {
+      resizeDraft();
+      chatScroll.scrollTop = views.get(active)?.position ?? chatPosition;
+    }
     $('#workspace').scrollTop = workspacePosition;
     window.scrollTo(0, 0);
   } else {

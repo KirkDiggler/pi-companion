@@ -17,6 +17,7 @@ process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
 const starts = [];
 const pagePrompts = [];
+let imageReceipt;
 const pageCalls = [
   ['read_page', {}],
   [
@@ -198,7 +199,7 @@ const model = createServer(async (req, res) => {
             type: 'function',
             function: {
               name: 'share_image',
-              arguments: JSON.stringify({ path: root + '/shot.png', caption: 'Castle screenshot' }),
+              arguments: JSON.stringify({ path: root + '/shot.png', caption: 'Castle screenshot [detail]' }),
             },
           },
         ],
@@ -209,6 +210,8 @@ const model = createServer(async (req, res) => {
     return;
   }
   if (data.messages.at(-1).tool_call_id === 'call_shot') {
+    imageReceipt = text;
+    pageCalls[1][1].markdown += '\n\n' + text.split('\n\n').at(-1);
     push({
       role: 'assistant',
       content:
@@ -613,7 +616,7 @@ try {
     'PASS private camera/gallery draft, remove, session isolation, explicit image + text and clipboard image-only delivery, narrow Close',
   );
   await a.type('Show the castle screenshot');
-  const shot = (client) => client.locator('main img[alt="Castle screenshot"]');
+  const shot = (client) => client.locator('main img[alt="Castle screenshot [detail]"]');
   for (const client of [p, desktop]) {
     // Images load on intersection. A prior preview click can leave the viewport above the new reply.
     await client.getByRole('button', { name: 'Enlarge Castle screenshot' }).scrollIntoViewIfNeeded();
@@ -623,7 +626,7 @@ try {
     assert.equal(
       await client
         .locator(
-          'main a:not([href^="https://"]),main article.assistant img:not([alt="Castle screenshot"]) ',
+          'main a:not([href^="https://"]),main article.assistant img:not([alt="Castle screenshot [detail]"]) ',
         )
         .count(),
       0,
@@ -637,6 +640,7 @@ try {
     await client.locator('#imageViewer button').click();
   }
   const path = await p.locator('main article.assistant .photo').getAttribute('data-source');
+  assert(imageReceipt.endsWith(`\n\n![Castle screenshot detail](companion:${path.split('/').pop()})`));
   assert.equal(await api(path, null, false), 401);
   assert.equal(
     await api(path.replace(path.split('/')[2], await card('Rules').getAttribute('data-id'))),
@@ -964,6 +968,10 @@ try {
   assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
   assert.deepEqual(pagePrompts[1].tools.sort(), pageCalls.map(([name]) => name).sort());
   await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
+  const sharedPreview = p.locator('#document img[alt="Castle screenshot detail"]');
+  await sharedPreview.waitFor();
+  assert.equal(await sharedPreview.evaluate((img) => img.naturalWidth), 390);
+  console.log('PASS share_image receipt published through update_page and rendered without source');
   await p.click('#openMap');
   await p.locator('.shape [data-anchor="guard--game"]').click();
   await p.getByText('Patrol and play', { exact: true }).waitFor();

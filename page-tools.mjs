@@ -68,6 +68,12 @@ export async function artifactTool(session, operation, args = {}) {
   if (!['read_page', 'update_page', 'read_shape_map', 'update_shape_map'].includes(operation))
     throw Error('Unknown artifact tool');
   const map = operation.endsWith('_shape_map');
+  if (operation === 'read_page' && args.revision !== undefined) {
+    if (typeof args.revision !== 'string' || !args.revision) throw Error('Unknown revision');
+    const { revision, current, text } = await read(session, args.revision);
+    // A historical read grants no edit base and must not replace the branch lineage receipt.
+    return { revision, isCurrent: revision === current, markdown: text };
+  }
   const current = await read(session, '', map);
   const base = current.current || 'new';
   const doc = map && current.text ? JSON.parse(current.text) : null;

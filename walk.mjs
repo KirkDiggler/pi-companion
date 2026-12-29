@@ -113,6 +113,23 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  const pin = text.match(/^\[Page feedback · revision ([a-f0-9]{40})\]/);
+  if (pin && data.messages.at(-1).role === 'user') {
+    push({ role: 'assistant', tool_calls: [{
+      index: 0, id: 'call_pinned_page', type: 'function',
+      function: { name: 'read_page', arguments: JSON.stringify({ revision: pin[1] }) },
+    }] });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (data.messages.at(-1).tool_call_id === 'call_pinned_page') {
+    const result = JSON.parse(text);
+    push({ role: 'assistant', content: `Read ${result.revision}: ${result.markdown.split('\n')[0]}` });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   const previous = data.messages.at(-1).tool_call_id?.match(/^call_artifact_(\d)$/);
   if (['private-0', 'Only one guard joins the game', 'desktop still here'].includes(text)) {
     pagePrompts.push({
@@ -960,13 +977,21 @@ try {
   await p.locator('#commentStatus').getByText(/Submitted/).waitFor();
   assert(await p.isVisible('#document'));
   await p.click('#backChat');
-  await p.locator('main article.assistant').last().getByText(/Show the control case too/).waitFor();
+  await p.locator('main article.assistant').last().getByText(`Read ${first}: # First page`).waitFor();
   const feedback = await p.locator('main article.user').last().innerText();
   for (const term of [first, 'First page', 'Show the control case too.']) assert(feedback.includes(term));
   assert(!feedback.includes('Second page'));
   assert.equal(await p.inputValue('#composer textarea'), 'draft for Rules');
   await p.click('#openArtifact');
   await p.getByText('Second page').waitFor();
+  await p.click('#commentPage');
+  await p.fill('#commentBody', 'Read this whole revision.');
+  await p.click('#sendComment');
+  await p.locator('#commentStatus').getByText(/Submitted/).waitFor();
+  await p.click('#backChat');
+  await p.locator('main article.assistant').last().getByText(/Read .*: # Second page/).waitFor();
+  await p.click('#openArtifact');
+  await p.locator('#document').getByText('Second page').waitFor();
   console.log('PASS reviewed Page feedback, earlier revision and quote, separate chat draft');
   await p.click('#revisions');
   await p.getByText('Initial', { exact: false }).click();

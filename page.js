@@ -89,7 +89,8 @@ $('#commentPage').onclick = () => {
   const view = views.get(active);
   if (!view || !pageRevision) return;
   if (!view.comment && highlighted.length > 2000) {
-    $('#commentStatus').textContent = 'Select up to 2,000 characters.';
+    view.commentStatus = 'Select up to 2,000 characters.';
+    commentControls();
     return;
   }
   view.commentStatus = '';
@@ -132,7 +133,7 @@ $('#sendComment').onclick = async () => {
       headers: { ...headers(), 'Content-Type': 'text/plain' },
       body,
     });
-    draft.notice = await response.text();
+    draft.notice = (await response.text()) || (response.ok ? 'Submitted' : `Not sent (${response.status})`);
     if (response.ok) {
       view.commentStatus = draft.notice;
       delete view.comment;

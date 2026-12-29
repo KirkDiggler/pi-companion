@@ -25,7 +25,14 @@ test('session-bound page updates require current base and skip unchanged revisio
   assert.equal(same.changed, false);
   assert.equal((await read(a)).revisions.length, 1);
   await artifactTool(a, 'update_page', { ...page, base: first.base, markdown: '# Next' });
-  assert.equal((await read(a, first.base)).text, '# Today');
+  const pin = { revision: first.base };
+  assert.deepEqual(await artifactTool(a, 'read_page', pin), {
+    revision: first.base, isCurrent: false, markdown: '# Today',
+  });
+  await assert.rejects(artifactTool(b, 'read_page', pin), /Unknown revision/);
+  await assert.rejects(artifactTool(a, 'read_page', { revision: '' }), /Unknown revision/);
+  await assert.rejects(artifactTool(a, 'update_page', { ...page, base: first.base }), /read_page/);
+  assert.equal((await artifactTool(a, 'read_page')).markdown, '# Next');
   await assert.rejects(artifactTool(a, 'bogus'));
 });
 const graph = {

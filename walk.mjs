@@ -1116,6 +1116,28 @@ try {
   await wide.locator('#drawing').scrollIntoViewIfNeeded();
   assert((await wide.locator('.shape').boundingBox()).width <= 400, 'small custom drawings are not blown up');
   await wide.screenshot({ path: '.superpowers/desktop-map.png' });
+  // A real failed synthetic update must not block selection or drafts in split view.
+  await b.type('Exercise activity failure');
+  await wide.locator('#workActivity').getByText('Page update failed').waitFor();
+  await b.expect(/Activity fixture finished/);
+  assert(!/private fixture/.test(await wide.locator('#workActivity').innerText()));
+  await wide.locator('.shape [data-anchor="reader"]').click();
+  const connection = wide.locator('.shape [data-anchor="document--reader"]');
+  await connection.focus();
+  await connection.press('Enter');
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft');
+  await wide.screenshot({ path: '.superpowers/desktop-map-activity.png' });
+  await wide.evaluate(() => transcript({ activity: {
+    active: Array.from({ length: 80 }, (_, i) => `Tool ${i + 1}`), latest: 'Page update failed',
+  } }));
+  const composerInView = await wide.locator('#composer textarea').evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight;
+  });
+  assert(composerInView, 'many concurrent activity labels do not push the split composer offscreen');
+  await wide.evaluate(() => transcript({ activity: { active: [], latest: 'Page update failed' } }));
   const independent = await wide.evaluate(async () => {
     const chat = document.querySelector('#chatScroll'), work = document.querySelector('#workspace');
     chat.scrollTop = 200; work.scrollTop = 150;
@@ -1195,14 +1217,15 @@ try {
   await replyButton.click();
   const checkMapReply = async (clarified = false) => {
     const threads = p.locator('#threads > div');
-    await threads.nth(1).waitFor();
-    assert.equal(await threads.count(), 2);
-    assert.deepEqual(await threads.first().locator('p').allTextContents(), [
+    await threads.nth(2).waitFor();
+    assert.equal(await threads.count(), 3);
+    assert.deepEqual(await threads.nth(0).locator('p').allTextContents(), ['Desktop connection draft']);
+    assert.deepEqual(await threads.nth(1).locator('p').allTextContents(), [
       'Why does this go through here?',
       mapAnswer,
       ...(clarified ? [laterAnswer] : []),
     ]);
-    assert.deepEqual(await threads.last().locator('p').allTextContents(), [secondQuestion]);
+    assert.deepEqual(await threads.nth(2).locator('p').allTextContents(), [secondQuestion]);
     assert.equal(await p.locator('#threads draft, main article draft').count(), 0);
     assert.equal(await replyButton.count(), clarified ? 2 : 1);
     assert.equal(await p.locator('main article.assistant .pointRef + p').first().textContent(), mapAnswer);

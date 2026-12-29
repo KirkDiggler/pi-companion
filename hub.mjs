@@ -32,7 +32,6 @@ const roster = () => ({
     name,
     running: state.running,
     waiting: state.waiting,
-    tools: state.tools,
   })),
 });
 const announce = () => phone?.broadcast(roster());
@@ -322,9 +321,7 @@ const server = createServer((socket) => {
     }
     const { append, ...state } = msg.state;
     const changed =
-      entry.state.running !== state.running ||
-      entry.state.waiting !== state.waiting ||
-      String(entry.state.tools) !== String(state.tools);
+      entry.state.running !== state.running || entry.state.waiting !== state.waiting;
     entry.state = state;
     if (state.running) board.started(entry);
     if (append) entry.history.push(append);

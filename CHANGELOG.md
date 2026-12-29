@@ -8,6 +8,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 - Reorganized installation, pairing and Travel Mode instructions by use case. Removed references to versions that predate the public repository.
 
+- View and enlarge shared screenshots directly on a session Page without loading external images.
+
 ## 0.9.0 · On-demand hosting on macOS
 
 [PR #2](https://github.com/KirkDiggler/pi-companion/pull/2) added native macOS hub locking and desktop pairing, in-memory TLS certificates on both platforms, and Linux and macOS CI for Git installation and paired browser sessions. Managed installation, persistent Travel Mode and Konsole dispatch remain Linux-only.

@@ -234,6 +234,7 @@ try {
   await preview.waitFor();
   assert.equal(await preview.evaluate((img) => img.naturalWidth), 40);
   await page.locator('#document').getByText('Image unavailable').waitFor();
+  await page.locator('#document').getByText('Missing', { exact: true }).waitFor();
   assert.equal(await page.locator('#document .photo').count(), 2);
   assert.equal(await page.locator('#document img').count(), 1);
   assert.match(await page.locator('#document code').innerText(), /Code sample/);

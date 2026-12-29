@@ -210,7 +210,7 @@ export default function (pi: ExtensionAPI) {
         const text = await contribute({ artifact: { operation: definition.name, args } });
         if (definition.name === 'share_image') {
           const attachment = JSON.parse(text);
-          const caption = attachment.caption.replace(/[\r\n\[\]]+/g, ' ').trim() || 'Image';
+          const caption = attachment.caption.replace(/[\s\[\]]+/g, ' ').trim() || 'Image';
           return {
             content: [
               {

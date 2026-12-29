@@ -196,10 +196,11 @@ function paintRoster() {
 function transcript(data) {
   const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
   if (data.history) {
-    clearImages($('main'));
+    clearImages($('#live'));
     $('main').replaceChildren(...data.history.map((line) => render(line)));
   }
   if (data.append) $('main').append(render(data.append));
+  if ($('#draft .photo')) clearImages($('#draft'));
   $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
   if (data.history || data.append) updateThreads(data);
   loaded = true;

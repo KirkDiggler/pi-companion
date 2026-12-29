@@ -17,6 +17,7 @@ process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
 const starts = [];
 const pagePrompts = [];
+let imageReceipt;
 const pageCalls = [
   ['read_page', {}],
   [
@@ -132,11 +133,14 @@ const model = createServer(async (req, res) => {
   }
   const previous = data.messages.at(-1).tool_call_id?.match(/^call_artifact_(\d)$/);
   if (['private-0', 'Only one guard joins the game', 'desktop still here'].includes(text)) {
+    const system = JSON.stringify(data.messages.filter((m) => m.role === 'system'));
     pagePrompts.push({
       text,
-      guided: data.messages.some(
-        (m) => m.role === 'system' && JSON.stringify(m.content).includes('companion_page'),
-      ),
+      goals: [
+        'multiple goals', 'what each question blocks', 'independent authorized work',
+        'next batch', 'requested pauses and approval boundaries', 'continues while idle',
+      ].every((phrase) => system.includes(phrase)),
+      guided: system.includes('companion_page'),
       tools:
         data.tools?.map((t) => t.function.name).filter((n) => pageCalls.some(([name]) => name === n)) ||
         [],
@@ -212,7 +216,7 @@ const model = createServer(async (req, res) => {
             type: 'function',
             function: {
               name: 'share_image',
-              arguments: JSON.stringify({ path: root + '/shot.png', caption: 'Castle screenshot' }),
+              arguments: JSON.stringify({ path: root + '/shot.png', caption: 'Castle screenshot [detail]' }),
             },
           },
         ],
@@ -223,6 +227,8 @@ const model = createServer(async (req, res) => {
     return;
   }
   if (data.messages.at(-1).tool_call_id === 'call_shot') {
+    imageReceipt = text;
+    pageCalls[1][1].markdown += '\n\n' + text.split('\n\n').at(-1);
     push({
       role: 'assistant',
       content:
@@ -627,7 +633,7 @@ try {
     'PASS private camera/gallery draft, remove, session isolation, explicit image + text and clipboard image-only delivery, narrow Close',
   );
   await a.type('Show the castle screenshot');
-  const shot = (client) => client.locator('main img[alt="Castle screenshot"]');
+  const shot = (client) => client.locator('main img[alt="Castle screenshot [detail]"]');
   for (const client of [p, desktop]) {
     // Images load on intersection. A prior preview click can leave the viewport above the new reply.
     await client.getByRole('button', { name: 'Enlarge Castle screenshot' }).scrollIntoViewIfNeeded();
@@ -637,7 +643,7 @@ try {
     assert.equal(
       await client
         .locator(
-          'main a:not([href^="https://"]),main article.assistant img:not([alt="Castle screenshot"]) ',
+          'main a:not([href^="https://"]),main article.assistant img:not([alt="Castle screenshot [detail]"]) ',
         )
         .count(),
       0,
@@ -651,6 +657,7 @@ try {
     await client.locator('#imageViewer button').click();
   }
   const path = await p.locator('main article.assistant .photo').getAttribute('data-source');
+  assert(imageReceipt.endsWith(`\n\n![Castle screenshot detail](companion:${path.split('/').pop()})`));
   assert.equal(await api(path, null, false), 401);
   assert.equal(
     await api(path.replace(path.split('/')[2], await card('Rules').getAttribute('data-id'))),
@@ -1008,10 +1015,15 @@ try {
   console.log('PASS page isolation, diagram and revisions');
   await a.type('Only one guard joins the game');
   await a.expect(/Fixture artifacts ready/);
-  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, tools: [] });
+  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, goals: false, tools: [] });
   assert.equal(pagePrompts[1].guided, true);
+  assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
   assert.deepEqual(pagePrompts[1].tools.sort(), pageCalls.map(([name]) => name).sort());
   await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
+  const sharedPreview = p.locator('#document img[alt="Castle screenshot detail"]');
+  await sharedPreview.waitFor();
+  assert.equal(await sharedPreview.evaluate((img) => img.naturalWidth), 390);
+  console.log('PASS share_image receipt published through update_page and rendered without source');
   await p.click('#openMap');
   await p.locator('.shape [data-anchor="guard--game"]').click();
   await p.getByText('Patrol and play', { exact: true }).waitFor();
@@ -1150,7 +1162,7 @@ try {
   );
   await c.type('desktop still here');
   await c.expect(/Received: desktop still here/);
-  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, tools: [] });
+  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, goals: false, tools: [] });
   await d.type('/remote disconnect');
   await sleep(800);
   await assert.rejects(p.request.get(url));

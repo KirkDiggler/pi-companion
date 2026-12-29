@@ -82,9 +82,18 @@ function render(line, complete = true) {
   const article = document.createElement('article');
   article.className = line.role;
   article.dataset.who = line.role === 'user' ? 'You' : 'Pi';
+  const finish = () => {
+    if (complete && line.role === 'user') {
+      const receipt = document.createElement('small');
+      receipt.className = 'receipt';
+      receipt.textContent = 'Received by Pi';
+      article.append(receipt);
+    }
+    return article;
+  };
   if (line.image) {
     appendPhoto(article, line.image, line.text);
-    return article;
+    return finish();
   }
   const ref = mapReference(line);
   if (ref) {
@@ -96,7 +105,7 @@ function render(line, complete = true) {
     const body = document.createElement('p');
     body.textContent = ref.body;
     article.append(button, body);
-    return article;
+    return finish();
   }
   try {
     article.innerHTML = md.render(line.text);
@@ -104,7 +113,7 @@ function render(line, complete = true) {
   } catch {
     article.textContent = line.text;
   }
-  return article;
+  return finish();
 }
 const views = new Map();
 let roster = [],
@@ -121,14 +130,10 @@ const resultLabels = new Set([
 ]);
 function paintActivity() {
   const box = $('#workActivity');
-  box.replaceChildren();
   const activeWork = Array.isArray(workActivity?.active)
     ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
-  const add = (text, bold = false) => {
-    const node = document.createElement(bold ? 'strong' : 'span');
-    node.textContent = text;
-    box.append(node);
-  };
+  const labels = [];
+  const add = (text, bold = false) => labels.push({ text, bold });
   if (!connected || !loaded) {
     if (active && workActivity) {
       add(activeWork.length
@@ -138,9 +143,18 @@ function paintActivity() {
   } else {
     if (activeWork.length) add('Working · ' + activeWork.join(' · '), true);
     else if (selected()?.running) add('Pi is working', true);
-    if (resultLabels.has(workActivity?.latest)) add(workActivity.latest);
+    if (resultLabels.has(workActivity?.latest)) add('Latest observed · ' + workActivity.latest);
   }
-  box.hidden = !box.hasChildNodes();
+  // A status region must not be rewritten for every streamed message update.
+  if (box.children.length === labels.length && labels.every((label, i) =>
+    box.children[i].tagName === (label.bold ? 'STRONG' : 'SPAN') &&
+    box.children[i].textContent === label.text)) return;
+  box.replaceChildren(...labels.map(({ text, bold }) => {
+    const node = document.createElement(bold ? 'strong' : 'span');
+    node.textContent = text;
+    return node;
+  }));
+  box.hidden = !labels.length;
 }
 function headers() {
   return { Authorization: 'Bearer ' + sessionStorage.getItem('access') };

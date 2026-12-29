@@ -62,7 +62,10 @@ export default function (pi: ExtensionAPI) {
     waiting = false,
     draft: Line | undefined;
   const work = activity();
-  const state = () => ({ running, waiting, draft, tools: work.view().active, activity: work.view() });
+  const state = () => {
+    const activity = work.view();
+    return { running, waiting, draft, tools: activity.active, activity };
+  };
   const name = (ctx: ExtensionContext) =>
     ctx.sessionManager.getSessionName()?.trim() ||
     'Unnamed · ' + ctx.sessionManager.getSessionId().slice(-6);
@@ -106,8 +109,6 @@ export default function (pi: ExtensionAPI) {
     leave(ctx);
   });
   pi.on('session_tree', (_, ctx) => leave(ctx));
-  pi.on('session_switch', (_, ctx) => leave(ctx));
-  pi.on('session_branch', (_, ctx) => leave(ctx));
   // Pi still rejects prompts while it awaits session_compact handlers. After success,
   // release on observed idle or the next run (including pre-run automatic compaction).
   let manualCompaction = false;

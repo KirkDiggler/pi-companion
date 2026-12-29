@@ -449,7 +449,11 @@ const model = createServer(async (req, res) => {
     return;
   }
   push({ role: 'assistant', content: 'Received: ' + text });
-  await sleep(text === 'check activity' ? 2600 : 120);
+  if (text === 'check activity') {
+    await sleep(1000);
+    push({ content: ' · streaming' });
+    await sleep(1600);
+  } else await sleep(120);
   push({ content: ' — done.' });
   push({}, 'stop');
   res.end('data: [DONE]\n\n');
@@ -997,10 +1001,36 @@ try {
   await p.click('#composer button');
   await p.locator('#draft').getByText('Received: check activity').waitFor();
   await b.expect(/check activity/);
+  await p.locator('#workActivity').getByText('Pi is working').waitFor();
+  await p.evaluate(() => {
+    window.activityMutations = 0;
+    window.activityNode = document.querySelector('#workActivity').firstChild;
+    window.activityObserver = new MutationObserver((records) => window.activityMutations += records.length);
+    window.activityObserver.observe(document.querySelector('#workActivity'), { childList: true, subtree: true, characterData: true });
+  });
+  await p.locator('#draft').getByText('Received: check activity · streaming').waitFor();
+  assert.equal(await p.evaluate(() => window.activityMutations), 0, 'unchanged aria-live content must not be replaced on stream updates');
+  assert(await p.evaluate(() => window.activityNode === document.querySelector('#workActivity').firstChild));
+  await p.evaluate(() => window.activityObserver.disconnect());
+  await p.fill('textarea', 'queued follow-up fixture');
+  await p.click('#composer button');
+  await p.getByText('Submitted as follow-up', { exact: true }).waitFor();
+  assert.equal(await p.locator('main article').filter({ hasText: 'queued follow-up fixture' }).count(), 0, 'queued is not received');
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).locator('.receipt').getByText('Received by Pi').waitFor();
+  await p.locator('main article.assistant').getByText('Received: queued follow-up fixture — done.').waitFor();
+  await p.locator('#workActivity').waitFor({ state: 'hidden' });
   await p.click('#sessions');
-  await card('Working').waitFor();
+  await card('Web Client').click();
+  await p.getByText('private-3', { exact: true }).waitFor();
+  assert.equal(await p.locator('main').getByText('queued follow-up fixture').count(), 0, 'receipt stays in its session');
+  await p.click('#sessions');
   await card('Rules').click();
-  await p.getByText('Received: check activity — done.').waitFor();
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).locator('.receipt').getByText('Received by Pi').waitFor();
+  await p.reload();
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).locator('.receipt').getByText('Received by Pi').waitFor();
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).scrollIntoViewIfNeeded();
+  await p.screenshot({ path: '.superpowers/receipt.png' });
+  console.log('PASS stable live region and queued follow-up receipt, session isolation and replay');
   const long = Array.from({ length: 80 }, (_, i) => 'paragraph ' + i).join('\n\n');
   await p.fill('textarea', long);
   await p.click('#composer button');
@@ -1053,7 +1083,7 @@ try {
   );
   await p.locator('#drawing').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await p.screenshot({ path: '.superpowers/focused.png' });
-  assert.equal(await p.locator('main article.user').count(), launchTest ? 4 : 3);
+  assert.equal(await p.locator('main article.user').count(), launchTest ? 5 : 4);
   await p.fill('#question', 'Why does this go through here?');
   await p.screenshot({ path: '.superpowers/selection.png' });
   await p.click('#askPoint');
@@ -1389,7 +1419,7 @@ try {
     'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
   await p.click('#backChat');
-  await p.locator('#workActivity').getByText('Map updated').waitFor();
+  await p.locator('#workActivity').getByText('Latest observed · Map updated', { exact: true }).waitFor();
   await a.type('Exercise activity failure');
   await p.locator('#workActivity').getByText('Page update failed').waitFor();
   assert(!/private fixture/.test(await p.locator('#workActivity').innerText()));

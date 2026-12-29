@@ -69,7 +69,7 @@ Run these commands **inside Pi**. Browser IDs and passkey IDs are different.
 
 ### Conversations and images
 
-Select a session. Messages submitted during a run become follow-ups. During manual `/compact`, Companion asks you to retry and keeps your draft in this tab. Send it again once compaction finishes or is cancelled. Answer terminal-only prompts at the computer. Each tab keeps separate drafts and reading positions when switching between sessions. Markdown web links open in a new tab, and completed Mermaid blocks render inline with expandable source. External images are not fetched automatically.
+Select a session. Messages submitted during a run become follow-ups. Once Pi notifies Companion that manual `/compact` has started, Companion asks you to retry and keeps your draft in this tab. Send it again once compaction finishes or is cancelled. This protection does not cover branch summaries or the interval before notification. If you sent a message then, check the conversation before retrying. Answer terminal-only prompts at the computer. Each tab keeps separate drafts and reading positions when switching between sessions. Markdown web links open in a new tab, and completed Mermaid blocks render inline with expandable source. External images are not fetched automatically.
 
 - **Send a photo:** Choose a gallery image, take a photo or paste a screenshot into the message field. Review the preview and session title. **Remove** discards the image. Nothing uploads before **Send** or **Follow up**. One image per message, optional text. Use a vision-capable model.
 - **Receive a screenshot:** Ask Pi to share it. The connected agent can call `share_image` with an absolute path and a short caption. A path in ordinary chat does not grant access to a file. Tap a preview to enlarge it, then tap again for natural size.
@@ -89,6 +89,8 @@ Each new question gets its own ID. When Pi uses `reply_to_map_question` with tha
 A revised map starts with no carried-over discussion, even when names or IDs stay the same. Pi can explicitly link one earlier question and one specific reply to a point on the current drawing. Open the **prior exchange** chat reference to see that read-only context, then **View original** to revisit the source. Later replies stay there. A link is not a new answer, approval or decision.
 
 In a shared fork or clone, inherited exchanges on the copied branch are read-only when their drawings are available. Ask a new question to continue the discussion in that session.
+
+If you use an explicit Pi tool allowlist, include `reply_to_map_question` and `link_map_exchange` for these actions.
 
 `reply_to_map_question` returns the answer, `questionId` and `replyId` to the model. Pi needs both IDs to create a historical link with `link_map_exchange` on the active branch. Compaction can remove those IDs from model context, but existing links remain readable. For both generated and custom maps, use `read_shape_map`’s current `base` as `revision`, the chosen panel’s `id` as `panel` and one of its `items[].id` values as `anchor`. Stale or missing destinations are rejected.
 

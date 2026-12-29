@@ -82,6 +82,7 @@ Open **Page** to see the session’s current understanding, decisions and next s
 
 Select **Shape map**, then a component or connection. Preview the context and choose **Ask Pi** or **Send decision**. The chat reference opens that revision. If the map changes during a question, **Latest** opens the new version. Older revisions accept questions but not new decisions.
 
+- **Illustrate a Page:** Ask Pi to share a reviewed screenshot and include it on the Page. `share_image` returns `![Caption](companion:ID)` with the actual attachment ID. Put it in its own paragraph, with blank lines around it. Tap to enlarge. This references the existing private copy, not a path or external download. Earlier revisions can only show images still available on the shared conversation branch. Missing images keep their caption.
 - Pages and maps have separate local Git histories. `read_page` and `read_shape_map` return the base for `update_page` and `update_shape_map`. Reconcile stale edits with a fresh read. Identical content is a no-op. Automated maps support 12 nodes and 16 directed links. Custom drawings are protected from replacement by the layout tool.
 - After you explicitly share a Pi fork or clone, missing artifacts can inherit the exact revisions read or published on that branch. Existing child edits win. Recovery needs the parent files and local Git history; it follows up to 16 same-workspace ancestors in the same session directory. It never guesses by name. CLI-only drawings without a recorded tool revision and image attachments do not automatically migrate.
 

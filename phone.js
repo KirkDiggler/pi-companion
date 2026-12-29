@@ -17,13 +17,14 @@ viewer.onclose = () => {
   img.removeAttribute('src');
 };
 const images = new Map();
-function clearImages() {
-  if (viewer.open) viewer.close();
+function clearImages(container) {
   for (const [button, url] of images) {
+    if (container && !container.contains(button)) continue;
+    if (viewer.open && url && viewer.querySelector('img').src === url) viewer.close();
     observer.unobserve(button);
     if (url) URL.revokeObjectURL(url);
+    images.delete(button);
   }
-  images.clear();
 }
 const observer = new IntersectionObserver(
   (entries) => {
@@ -62,24 +63,27 @@ async function loadImage(button) {
     button.textContent = 'Image unavailable';
   }
 }
+function appendPhoto(container, id, text) {
+  const button = document.createElement('button'),
+    caption = document.createElement('small');
+  button.className = 'photo';
+  button.type = 'button';
+  button.disabled = true;
+  button.textContent = 'Loading image…';
+  button.dataset.source = `/image/${active}/${id}`;
+  button.dataset.caption = text || 'Photo';
+  button.setAttribute('aria-label', 'Enlarge ' + button.dataset.caption);
+  caption.textContent = button.dataset.caption;
+  container.append(button, caption);
+  images.set(button, null);
+  observer.observe(button);
+}
 function render(line, complete = true) {
   const article = document.createElement('article');
   article.className = line.role;
   article.dataset.who = line.role === 'user' ? 'You' : 'Pi';
   if (line.image) {
-    const button = document.createElement('button'),
-      caption = document.createElement('small');
-    button.className = 'photo';
-    button.type = 'button';
-    button.disabled = true;
-    button.textContent = 'Loading image…';
-    button.dataset.source = `/image/${active}/${line.image}`;
-    button.dataset.caption = line.text || 'Photo';
-    button.setAttribute('aria-label', 'Enlarge ' + button.dataset.caption);
-    caption.textContent = button.dataset.caption;
-    article.append(button, caption);
-    images.set(button, null);
-    observer.observe(button);
+    appendPhoto(article, line.image, line.text);
     return article;
   }
   const ref = mapReference(line);
@@ -192,10 +196,11 @@ function paintRoster() {
 function transcript(data) {
   const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
   if (data.history) {
-    clearImages();
+    clearImages($('#live'));
     $('main').replaceChildren(...data.history.map((line) => render(line)));
   }
   if (data.append) $('main').append(render(data.append));
+  if ($('#draft .photo')) clearImages($('#draft'));
   $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
   if (data.history || data.append) updateThreads(data);
   loaded = true;

@@ -6,6 +6,31 @@ let displayed,
   timer,
   request,
   mode = 'page';
+// Match only complete Markdown paragraphs, before linkification or emphasis.
+// No URL from the document is ever passed to an image or fetch.
+function renderPage(text) {
+  const env = {},
+    tokens = md.parse(text, env),
+    attachments = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.type !== 'inline' || tokens[index - 1]?.type !== 'paragraph_open') continue;
+    const match =
+      /^!\[([^\]\n]+)\]\(companion:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\)$/.exec(
+        token.content,
+      );
+    if (!match) continue;
+    attachments.push(match);
+    // Raw HTML from authors stays disabled. Only this fixed placeholder is trusted.
+    token.children = [{ type: 'html_inline', content: '<span data-attachment></span>' }];
+  }
+  clearImages(page);
+  page.innerHTML = md.renderer.render(tokens, md.options, env);
+  page.querySelectorAll('[data-attachment]').forEach((slot, i) => {
+    const [, caption, id] = attachments[i];
+    appendPhoto(slot, id, caption);
+  });
+  renderDiagrams(page);
+}
 function renderDiagrams(container) {
   container.querySelectorAll('pre > code.language-mermaid').forEach(diagram);
 }
@@ -54,8 +79,7 @@ function paint(doc, panel, anchor) {
   displayed = key;
   if (mode === 'map') drawMap(doc, panel, anchor);
   else {
-    page.innerHTML = md.render(doc.text);
-    renderDiagrams(page);
+    renderPage(doc.text);
   }
   list.replaceChildren(
     ...doc.revisions.map(({ id, summary }, index) => {
@@ -114,6 +138,7 @@ function showPage(id, section, revision, changed, panel, anchor) {
   page.hidden = mode === 'map';
   clearMap();
   if (changed || section) {
+    clearImages(page);
     page.replaceChildren();
     list.replaceChildren();
     displayed = undefined;

@@ -1096,7 +1096,7 @@ try {
   await wide.reload();
   await wide.locator('.session').filter({ hasText: 'Rules' }).click();
   await wide.getByText('private-1', { exact: true }).waitFor();
-  await wide.fill('#composer textarea', 'desktop Rules draft');
+  await wide.fill('#composer textarea', 'desktop Rules draft\nsecond line\nthird line');
   await wide.click('#openArtifact');
   await wide.locator('#document h1').waitFor();
   await wide.frameLocator('#document iframe').locator('svg').waitFor();
@@ -1127,7 +1127,7 @@ try {
   await connection.press('Enter');
   assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
   assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
-  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
   await wide.screenshot({ path: '.superpowers/desktop-map-activity.png' });
   await wide.evaluate(() => transcript({ activity: {
     active: Array.from({ length: 80 }, (_, i) => `Tool ${i + 1}`), latest: 'Page update failed',
@@ -1148,10 +1148,94 @@ try {
     return { chat: chat.scrollTop, work: work.scrollTop, before };
   });
   assert(independent.chat > 0 && independent.work > 0 && independent.work === independent.before, 'panes scroll independently');
+  // Exercise focus through real navigation and a session switch with a multiline draft.
+  const focusBefore = await wide.evaluate(async () => {
+    const chat = document.querySelector('#chatScroll');
+    chat.scrollTop = 300;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return { top: chat.scrollTop, max: chat.scrollHeight - chat.clientHeight, height: document.querySelector('#composer textarea').getBoundingClientRect().height };
+  });
+  assert(focusBefore.top > 0 && focusBefore.top < focusBefore.max - 100, 'focus regression starts at a non-bottom position');
+  const focusStyle = await wide.locator('#focusWorkspace').evaluate((el) => getComputedStyle(el).backgroundColor);
+  const backStyle = await wide.locator('#backChat').evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.equal(focusStyle, backStyle, 'focus toggle uses secondary navigation styling');
+  await wide.evaluate(() => {
+    window.hiddenChatReads = [];
+    const live = document.querySelector('#live');
+    for (const [element, properties] of [
+      [document.querySelector('#chatScroll'), ['scrollTop', 'scrollHeight', 'clientHeight']],
+      [document.querySelector('#composer textarea'), ['scrollHeight']],
+    ]) {
+      for (const property of properties) {
+        const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, property);
+        Object.defineProperty(element, property, {
+          configurable: true,
+          get() {
+            if (getComputedStyle(live).display === 'none') window.hiddenChatReads.push(property);
+            return descriptor.get.call(this);
+          },
+          set: descriptor.set && function (value) { descriptor.set.call(this, value); },
+        });
+      }
+    }
+  });
   await wide.click('#focusWorkspace');
+  assert.notEqual(await wide.locator('#focusWorkspace').evaluate((el) => getComputedStyle(el).backgroundColor), focusStyle, 'pressed focus state is visually distinct');
   assert(!(await wide.isVisible('#composer textarea')));
+  await wide.click('#openPage');
+  await wide.locator('#document h1').waitFor();
+  // Reconnect the real session stream while the conversation is hidden.
+  await wide.evaluate(async () => {
+    const history = new Promise((resolve) => {
+      const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
+      observer.observe(document.querySelector('main'), { childList: true });
+    });
+    chatStream.abort();
+    chatStream = new AbortController();
+    stream(active, chatStream.signal);
+    await Promise.race([history, new Promise((_, reject) => setTimeout(() => reject(Error('session reconnect timed out')), 6000))]);
+  });
   await wide.click('#focusWorkspace');
-  assert(await wide.isVisible('#composer textarea'));
+  assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'hidden conversation dimensions are never read');
+  const focusAfter = await wide.evaluate(() => ({
+    top: document.querySelector('#chatScroll').scrollTop,
+    height: document.querySelector('#composer textarea').getBoundingClientRect().height,
+  }));
+  await wide.evaluate(async () => {
+    document.querySelector('#chatScroll').scrollTop = 300;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await wide.click('#focusWorkspace');
+  await wide.click('#sessions');
+  await wide.locator('.session').filter({ hasText: 'Web Client' }).click();
+  await wide.getByText('private-3', { exact: true }).waitFor();
+  await wide.click('#sessions');
+  await wide.locator('.session').filter({ hasText: 'Rules' }).click();
+  await wide.getByText('private-1', { exact: true }).waitFor();
+  const switchTop = await wide.evaluate(() => scrollY);
+  assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'session switching never reads hidden conversation dimensions');
+  const focusErrors = [];
+  if (Math.abs(focusAfter.height - focusBefore.height) >= 3) focusErrors.push(`composer height ${focusBefore.height} -> ${focusAfter.height}`);
+  if (Math.abs(focusAfter.top - focusBefore.top) >= 5) focusErrors.push(`navigation scroll ${focusBefore.top} -> ${focusAfter.top}`);
+  if (Math.abs(switchTop - focusBefore.top) >= 5) focusErrors.push(`session scroll ${focusBefore.top} -> ${switchTop}`);
+  assert.deepEqual(focusErrors, [], 'focus navigation and session switch preserve composer and scroll');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  await wide.click('#openArtifact');
+  await wide.click('#openMap');
+  await wide.locator('[data-panel="preview"]').click();
+  await wide.locator('.shape [data-anchor="document--reader"]').click();
+  // Navigation controls remain reachable from the bottom of a long workspace.
+  await wide.locator('#workspace').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  for (const selector of ['#backChat', '#focusWorkspace', '#revisions', '#openPage', '#openMap']) {
+    const control = wide.locator(selector);
+    await control.scrollIntoViewIfNeeded();
+    assert(await control.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.left >= 0 && r.bottom <= innerHeight && r.right <= innerWidth;
+    }), `${selector} is reachable in the viewport`);
+  }
   const positions = await wide.evaluate(async () => {
     const chat = document.querySelector('#chatScroll'), work = document.querySelector('#workspace');
     chat.scrollTop = 300; work.scrollTop = 160;
@@ -1169,7 +1253,7 @@ try {
   assert(await wide.isVisible('#composer textarea'));
   const restored = await wide.evaluate(() => ({ chat: document.querySelector('#chatScroll').scrollTop, work: document.querySelector('#workspace').scrollTop }));
   assert(Math.abs(restored.chat - positions.chat) < 5 && Math.abs(restored.work - positions.work) < 5, 'pane locations survive round-trip resize');
-  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
   assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
   assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
   await wide.click('#askPoint');
@@ -1189,7 +1273,7 @@ try {
   await wide.click('#sessions');
   await wide.locator('.session').filter({ hasText: 'Rules' }).click();
   await wide.getByText('private-1', { exact: true }).waitFor();
-  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
   await wide.click('#openArtifact');
   await wide.click('#openMap');
   await wide.locator('[data-panel="preview"]').click();

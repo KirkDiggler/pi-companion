@@ -13,6 +13,7 @@ import sharp from 'sharp';
 
 const root = mkdtempSync('/tmp/pi-host-');
 const children = [];
+let photoId;
 let browser;
 const release = JSON.parse(readFileSync('package.json')).version;
 const model = createServer(async (req, res) => {
@@ -36,7 +37,14 @@ const model = createServer(async (req, res) => {
               name: 'update_page',
               arguments: JSON.stringify({
                 base: 'new',
-                markdown: '# Portable session',
+                markdown: [
+                  '# Portable session',
+                  `![Blue sample](companion:${photoId})`,
+                  `\`![Code sample](companion:${photoId})\``,
+                  '![External](https://example.invalid/tracker.png)',
+                  '![Missing](companion:00000000-0000-4000-8000-000000000000)',
+                  '![Path](companion:../../secret)',
+                ].join('\n\n'),
                 summary: 'Host walk',
               }),
             },
@@ -217,10 +225,30 @@ try {
   await page.click('#composer button');
   await page.getByText('Photo received', { exact: true }).waitFor();
   await page.locator('main article.user img').waitFor();
+  photoId = (await page.locator('main .photo').getAttribute('data-source')).split('/').pop();
   await page.fill('#composer textarea', 'Publish a page');
   await page.click('#composer button');
   await page.click('#openArtifact');
   await page.locator('#document').getByText('Portable session', { exact: true }).waitFor();
+  const preview = page.locator('#document .photo img[alt="Blue sample"]');
+  await preview.waitFor();
+  assert.equal(await preview.evaluate((img) => img.naturalWidth), 40);
+  await page.locator('#document').getByText('Image unavailable').waitFor();
+  assert.equal(await page.locator('#document .photo').count(), 2);
+  assert.equal(await page.locator('#document img').count(), 1);
+  assert.match(await page.locator('#document code').innerText(), /Code sample/);
+  await preview.click();
+  await page.locator('#imageViewer[open] img').waitFor();
+  await page.locator('#imageViewer button').click();
+  await page.click('#backChat');
+  await page.locator('main .photo img').waitFor();
+  await page.click('#openArtifact');
+  await preview.waitFor();
+  await page.reload();
+  await preview.waitFor();
+  console.log(
+    'PASS Page attachment, missing fallback, no external or code images, viewer and reload',
+  );
   await b.command('/remote disconnect');
   await a.command('/remote status');
   await a.notice(/connected · 1 session · paired/);

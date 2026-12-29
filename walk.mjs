@@ -17,6 +17,7 @@ process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
 const starts = [];
 const pagePrompts = [];
+let imageReceipt;
 const pageCalls = [
   ['read_page', {}],
   [
@@ -206,6 +207,7 @@ const model = createServer(async (req, res) => {
     return;
   }
   if (data.messages.at(-1).tool_call_id === 'call_shot') {
+    imageReceipt = text;
     push({
       role: 'assistant',
       content:
@@ -634,6 +636,7 @@ try {
     await client.locator('#imageViewer button').click();
   }
   const path = await p.locator('main article.assistant .photo').getAttribute('data-source');
+  assert(imageReceipt.includes(`![Castle screenshot](companion:${path.split('/').pop()})`));
   assert.equal(await api(path, null, false), 401);
   assert.equal(
     await api(path.replace(path.split('/')[2], await card('Rules').getAttribute('data-id'))),

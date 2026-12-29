@@ -136,6 +136,7 @@ function selected() {
 function controls() {
   const current = selected();
   pointControls();
+  commentControls();
   $('#composer button').disabled =
     !connected || !current || !loaded || waiting || current.waiting || views.get(active)?.sending;
   $('#composer button').textContent = current?.running ? 'Follow up' : 'Send';

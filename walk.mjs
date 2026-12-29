@@ -939,11 +939,38 @@ try {
   console.log(
     'PASS linked selection, exact revision in Pi response, stale/foreign rejection, decision and chat return',
   );
+  await p.locator('#document h1').evaluate((el) => window.getSelection().selectAllChildren(el));
+  await p.locator('#commentPage').click({ timeout: 3000 });
+  assert.equal(await p.innerText('#commentQuote'), 'First page');
+  assert(await p.isDisabled('#sendComment'));
+  await p.fill('#commentBody', 'Show the control case too.');
+  await p.click('#closeComment');
+  assert.equal(await p.inputValue('#composer textarea'), 'draft for Rules');
   await save(b.id, first, '# Second page', 'Revise');
-  await p.getByText('Second page').waitFor({ timeout: 8000 });
+  await p.locator('#document').getByText('Second page').waitFor({ timeout: 8000 });
+  await p.click('#commentPage');
+  assert.match(await p.innerText('#commentTarget'), /Earlier/);
+  assert.equal(await p.inputValue('#commentBody'), 'Show the control case too.');
+  await p.screenshot({ path: '.superpowers/page-comment.png' });
+  await p.route('**/send/' + bId, (route) => route.abort(), { times: 1 });
+  await p.click('#sendComment');
+  await p.locator('#commentNotice').getByText(/Delivery uncertain/).waitFor();
+  assert.equal(await p.inputValue('#commentBody'), 'Show the control case too.');
+  await p.click('#sendComment');
+  await p.locator('#commentStatus').getByText(/Submitted/).waitFor();
+  assert(await p.isVisible('#document'));
+  await p.click('#backChat');
+  await p.locator('main article.assistant').last().getByText(/Show the control case too/).waitFor();
+  const feedback = await p.locator('main article.user').last().innerText();
+  for (const term of [first, 'First page', 'Show the control case too.']) assert(feedback.includes(term));
+  assert(!feedback.includes('Second page'));
+  assert.equal(await p.inputValue('#composer textarea'), 'draft for Rules');
+  await p.click('#openArtifact');
+  await p.getByText('Second page').waitFor();
+  console.log('PASS reviewed Page feedback, earlier revision and quote, separate chat draft');
   await p.click('#revisions');
   await p.getByText('Initial', { exact: false }).click();
-  await p.getByText('First page').waitFor();
+  await p.locator('#document').getByText('First page').waitFor();
   assert.equal(
     await p.locator('#document a').first().getAttribute('href'),
     'https://example.org/studio',

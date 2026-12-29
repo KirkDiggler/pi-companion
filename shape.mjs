@@ -171,10 +171,47 @@ export async function point(session, revision, request) {
 }
 
 // A question may have been asked on an earlier drawing. Never substitute today's selection.
-async function checkOriginal(session, { revision, panel, anchor, name }) {
-  const doc = await loadMap(session, revision);
+async function checkOriginal(session, { revision, panel, anchor, name }, drawings = new Map()) {
+  if (!drawings.has(revision)) drawings.set(revision, loadMap(session, revision));
+  const doc = await drawings.get(revision);
   if (selection(doc, panel, anchor).name !== name)
     throw Error('Unknown map selection for this question.');
+}
+
+// A copied branch is evidence for display, never permission to address the parent's IDs.
+export async function restoreMapHistory(session, history, lineage) {
+  const branches = new Map(),
+    drawings = new Map(),
+    restored = [];
+  for (const { inheritedFrom, line } of history) {
+    if (!inheritedFrom || !lineage?.pins.shape_map || !lineage.ancestors.includes(inheritedFrom))
+      continue;
+    if (!branches.has(inheritedFrom)) branches.set(inheritedFrom, []);
+    branches.get(inheritedFrom).push(line);
+  }
+  for (const entry of history) {
+    if (!entry.inheritedFrom) {
+      restored.push(entry);
+      continue;
+    }
+    const branch = branches.get(entry.inheritedFrom);
+    if (!branch) continue;
+    const { line } = entry;
+    const source = line.mapReply || line.mapLink?.source;
+    try {
+      if (source) {
+        const reply = resolveExchange(branch, source.questionId, source.replyId);
+        if (!Object.keys(reply).every((key) => source[key] === reply[key])) continue;
+        await checkOriginal(session, source, drawings);
+      }
+      if (!line.mapReply) await checkOriginal(session, line.mapQuestion || line.mapLink, drawings);
+      restored.push({ ...line, inherited: true });
+    } catch {
+      // Keep the original question as ordinary transcript text if its map is unavailable.
+      if (entry.fallback) restored.push(entry.fallback);
+    }
+  }
+  return restored;
 }
 
 export async function replyToMapQuestion(session, history, { questionId, answer }) {

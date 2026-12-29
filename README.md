@@ -88,6 +88,8 @@ Each new question gets its own ID. When Pi uses `reply_to_map_question` with tha
 
 A revised map starts with no carried-over discussion, even when names or IDs stay the same. Pi can explicitly link one earlier question and one specific reply to a point on the current drawing. Open the **prior exchange** chat reference to see that read-only context, then **View original** to revisit the source. Later replies stay there. A link is not a new answer, approval or decision.
 
+In a shared fork or clone, inherited exchanges on the copied branch are read-only when their drawings are available. Ask a new question to continue the discussion in that session.
+
 To link an exchange on this session’s active branch, Pi passes `questionId` and `replyId` from `reply_to_map_question` to `link_map_exchange`. For both generated and custom maps, use `read_shape_map`’s current `base` as `revision`, the chosen panel’s `id` as `panel` and one of its `items[].id` values as `anchor`. Stale or missing destinations are rejected.
 
 - **Illustrate a Page:** Ask Pi to share a reviewed screenshot and include it on the Page. `share_image` returns `![Caption](companion:ID)` with the actual attachment ID. Put it in its own paragraph, with blank lines around it. Tap to enlarge. This references the existing private copy, not a path or external download. Earlier revisions can only show images still available on the shared conversation branch. Missing images keep their caption.

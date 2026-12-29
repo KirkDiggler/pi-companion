@@ -19,8 +19,9 @@ type Line = {
   mapLink?: MapPoint & { source: MapReply };
 };
 function line(message: any, session: string): Line | undefined {
-  const mapped = mapLine(message, session);
-  if (mapped) return mapped;
+  return mapLine(message, session) ?? ordinaryLine(message);
+}
+function ordinaryLine(message: any): Line | undefined {
   // Pi persists successful tool results on the branch. Never interpret chat text as a path.
   if (message.role === 'toolResult' && message.toolName === 'share_image' && !message.isError) {
     const image = message.details?.attachment;
@@ -292,6 +293,7 @@ export default function (pi: ExtensionAPI) {
   pi.on('before_agent_start', (event, ctx) => {
     const prompt = event.systemPromptOptions;
     permitted ??= prompt.selectedTools.filter((name) => names.has(name));
+    delete prompt.sections.companion_map;
     if (!shared(ctx)) {
       prompt.selectedTools = prompt.selectedTools.filter((name) => !names.has(name));
       delete prompt.sections.companion_page;
@@ -302,6 +304,8 @@ export default function (pi: ExtensionAPI) {
     for (const name of permitted)
       if ((dispatchEnabled || !dispatchTools.has(name)) && !prompt.selectedTools.includes(name))
         prompt.selectedTools.push(name);
+    if (permitted.includes(replyTool) && permitted.includes(linkTool))
+      prompt.sections.companion_map = `Answer a Map question with ${replyTool} and its exact questionId; ordinary chat does not attach. To carry a selected exchange to a revised drawing, use ${linkTool} with its questionId and replyId as historical context, not a new answer or approval. Inherited exchanges are read-only.`;
     if (!permitted.includes('update_page')) return;
     prompt.sections.companion_page = `This session is shared with Pi Companion. Proactively maintain its living Page during ordinary work, without waiting to be asked. Once the goal is clear and whenever a meaningful decision, finding, artifact, blocker, verification or handoff changes the picture, read_page then update_page before your final reply. Capture important state before a known context handoff. Skip small talk, routine progress and unchanged content. Do not send extra chat messages or start background work.
 For work with multiple goals, show the intended outcome, how to tell each goal is met, verified progress and the next batch. Surface decisions needed from the user: say what each question blocks and what would unblock it. Keep independent authorized work moving without asking for routine confirmation. Respect requested pauses and approval boundaries. Do not imply work continues while idle.
@@ -488,7 +492,8 @@ When showing a local screenshot or mockup to the user, use share_image with its 
       const history = [];
       for (const entry of branch) {
         if (entry.type !== 'message' && entry.type !== 'custom_message') continue;
-        const item = line(entry.type === 'message' ? entry.message : entry, manager.getSessionId());
+        const message = entry.type === 'message' ? entry.message : entry;
+        const item = mapLine(message, manager.getSessionId(), source) ?? ordinaryLine(message);
         if (item) history.push(item);
       }
       write(peer, {

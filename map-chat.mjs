@@ -20,8 +20,16 @@ function replyRef({ questionId, replyId, revision, panel, anchor, name }) {
   return { questionId, replyId, revision, panel, anchor, name };
 }
 
-export function mapLine(message, session) {
+export function mapLine(message, session, lineage) {
   if (!session) return;
+  // Only registration replays a verified lineage. Keep these candidates out of live/tool history
+  // until the hub has checked the selections against the child's own recovered drawings.
+  function project(owner, line, fallback) {
+    if (owner === session) return line;
+    if (lineage?.pins.shape_map && lineage.ancestors.includes(owner))
+      return { inheritedFrom: owner, line, fallback };
+    return fallback;
+  }
   if (
     (message.role === 'custom' || message.type === 'custom_message') &&
     message.customType === questionType &&
@@ -31,35 +39,35 @@ export function mapLine(message, session) {
     const match = text.match(
       /^Map question · (\S+) \/ (\S+) \/ (\S+) · questionId: (\S+)\n[^\n]+\n([^\n]+)\n[\s\S]*?\n\n([\s\S]+)$/,
     );
-    if (!match || message.details?.session !== session) return { role: 'user', text };
+    const fallback = { role: 'user', text };
+    if (!match) return fallback;
     const [, revision, panel, anchor, questionId, name, body] = match;
     const mapQuestion = { questionId, revision, panel, anchor, name };
-    if (!validReference(mapQuestion) || !body.trim() || body.length > 4000)
-      return { role: 'user', text };
-    return { role: 'user', text: body, mapQuestion };
+    if (!validReference(mapQuestion) || !body.trim() || body.length > 4000) return fallback;
+    return project(message.details?.session, { role: 'user', text: body, mapQuestion }, fallback);
   }
   if (message.role !== 'toolResult' || message.isError !== false) return;
   if (message.toolName === linkTool) {
     const link = message.details?.mapLink;
-    if (link?.session !== session || !validPoint(link) || !validReply(link.source)) return;
+    if (!link || !validPoint(link) || !validReply(link.source)) return;
     const { source, revision, panel, anchor, name } = link;
     if (source.revision === revision) return;
-    return {
+    return project(link.session, {
       role: 'assistant',
       text: `Context only · ${source.name} · ${source.revision.slice(0, 7)}`,
       mapLink: { source: replyRef(source), revision, panel, anchor, name },
-    };
+    });
   }
   const receipt = message.details?.mapReply;
-  if (message.toolName !== replyTool || receipt?.session !== session || !validReply(receipt)) return;
+  if (message.toolName !== replyTool || !validReply(receipt)) return;
   const { answer } = receipt;
   if (typeof answer !== 'string' || !answer.trim() || answer.length > 4000) return;
-  return { role: 'assistant', text: answer, mapReply: replyRef(receipt) };
+  return project(receipt.session, { role: 'assistant', text: answer, mapReply: replyRef(receipt) });
 }
 
 export function resolveQuestion(history, questionId) {
   const matches = history.filter(
-    (line) => line?.role === 'user' && line.mapQuestion?.questionId === questionId,
+    (line) => line?.role === 'user' && !line.inherited && line.mapQuestion?.questionId === questionId,
   );
   if (!questionId || matches.length !== 1 || !validReference(matches[0].mapQuestion))
     throw Error('Unknown or ambiguous map question on this branch. Use the exact questionId.');
@@ -69,7 +77,7 @@ export function resolveQuestion(history, questionId) {
 export function resolveExchange(history, questionId, replyId) {
   const question = resolveQuestion(history, questionId);
   const matches = history.filter(
-    (line) => line?.role === 'assistant' && line.mapReply?.replyId === replyId,
+    (line) => line?.role === 'assistant' && !line.inherited && line.mapReply?.replyId === replyId,
   );
   const reply = matches[0]?.mapReply;
   if (

@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { read, save, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
-import { point } from './shape.mjs';
+import { point, replyToMapQuestion, linkMapExchange, restoreMapHistory } from './shape.mjs';
+import { mapLine } from './map-chat.mjs';
 import { lineage } from './lineage.mjs';
 
 function receipt(toolName, base) {
@@ -74,6 +75,69 @@ test('fork inherits only the recorded Page and selectable map, with independent 
   assert.equal((await read(parent.id)).current, newer);
   rmSync(root + '/pages/' + parent.id + '.git', { recursive: true });
   assert.equal((await read(child.id, first)).text, 'Earlier');
+});
+test('a fork can replay but never target an ancestor’s exact map exchange on its copied branch', async (t) => {
+  const { root, parent, child, session } = fixture(t);
+  const grand = session(child),
+    unrelated = session();
+  const drawing = { summary: 'First', nodes: [{ id: 'a', name: 'A' }], links: [] };
+  const update = async (base, title) =>
+    (await artifactTool(parent.id, 'update_shape_map', { ...drawing, base, title })).base;
+  const v1 = await update('new', 'Before');
+  const target = { panel: 'overview', anchor: 'a' };
+  const question = {
+    type: 'custom_message', customType: 'companion-map-question', details: { session: parent.id },
+    content: await point(parent.id, v1, { ...target, kind: 'question', text: 'Why?' }),
+  };
+  const line = mapLine(question, parent.id);
+  const args = { questionId: line.mapQuestion.questionId, answer: 'Because.' };
+  const mapReply = await replyToMapQuestion(parent.id, [line], args);
+  const reply = {
+    role: 'toolResult', toolName: 'reply_to_map_question', isError: false, details: { mapReply },
+  };
+  const revision = await update(v1, 'At fork');
+  const linkArgs = { ...target, revision, questionId: args.questionId, replyId: mapReply.replyId };
+  const mapLink = await linkMapExchange(parent.id, [line, mapLine(reply, parent.id)], linkArgs);
+  const link = { role: 'toolResult', toolName: 'link_map_exchange', isError: false, details: { mapLink } };
+  const later = await update(revision, 'Private changes after fork');
+  const branch = [
+    receipt('update_shape_map', v1), question, { type: 'message', message: reply },
+    receipt('update_shape_map', revision), { type: 'message', message: link },
+  ];
+  const source = await lineage(grand.header, root, branch);
+  await inherit(grand.id, source);
+  const replay = (message, proof = source) => mapLine(message, grand.id, proof);
+  const history = branch.map((entry) => replay(entry.message || entry)).filter(Boolean);
+  assert.equal(history.length, 3, 'Copy only the question, successful reply and link on this branch');
+  assert.equal(mapLine(reply, grand.id), undefined, 'The live/tool path stays session-only');
+  assert.equal(replay({ ...reply, isError: true }), undefined);
+  assert.deepEqual(replay({ ...question, details: { session: unrelated.id } }), {
+    role: 'user', text: question.content,
+  });
+  assert.equal(replay({ ...reply, details: { mapReply: { ...mapReply, session: unrelated.id } } }), undefined);
+  const pageOnly = await lineage(grand.header, root, [receipt('read_page', revision)]);
+  assert.equal(replay(reply, pageOnly), undefined);
+  assert.equal(replay({ role: 'user', content: question.content }), undefined);
+  const restore = (lines) => restoreMapHistory(grand.id, lines, source);
+  const restored = await restore(history);
+  assert.deepEqual(restored.map((item) => item.text), [
+    'Why?', 'Because.', `Context only · A · ${v1.slice(0, 7)}`,
+  ]);
+  assert.deepEqual(restored[2].mapLink.source, restored[1].mapReply);
+  assert.equal(restored[0].mapQuestion.questionId, args.questionId);
+  assert(!JSON.stringify(restored).includes(parent.id), 'Keep ancestor session IDs out of browser snapshots');
+  await assert.rejects(replyToMapQuestion(grand.id, restored, args), /unknown|ambiguous/i);
+  await assert.rejects(linkMapExchange(grand.id, restored, linkArgs), /unknown|ambiguous/i);
+  const [q, r, l] = history;
+  const changedLink = (change) => replay({ ...link, details: { mapLink: { ...mapLink, ...change } } });
+  for (const partial of [
+    [q, l], [r, l], [q, q, r, l], [q, r, r, l],
+    [q, r, changedLink({ revision: later })], [q, r, changedLink({ name: 'Wrong point' })],
+    [q, r, changedLink({ session: child.id })],
+    [q, r, changedLink({ source: { ...mapLink.source, anchor: 'other' } })],
+  ]) assert(!(await restore(partial)).some((item) => item.mapLink));
+  rmSync(root + '/pages/' + grand.id + '.git', { recursive: true });
+  assert.deepEqual(await restore(history), [{ role: 'user', text: question.content }]);
 });
 test('unrelated or unproven artifacts stay private; a missing intermediate store and partially written child are safe', async (t) => {
   const { root, parent, child, session } = fixture(t);

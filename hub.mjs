@@ -11,7 +11,7 @@ import { read, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
 import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
-import { linkMapExchange, loadMap, point, replyToMapQuestion } from './shape.mjs';
+import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
 import { linkTool, replyTool } from './map-chat.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
@@ -100,7 +100,7 @@ function register(socket, hello) {
     socket,
     session: hello.session,
     name: hello.name,
-    history: hello.history,
+    history: hello.history.filter((line) => !line.inheritedFrom),
     state: hello.state,
   };
   const kickoff = hello.launched && !hello.history.length ? board.claim(entry) : undefined;
@@ -112,15 +112,21 @@ function register(socket, hello) {
   clearTimeout(startup);
   if (kickoff) entry.name = board.assigned(entry).view.gap.issue;
   // The first Page request (including an agent's read_page) must never race recovery.
-  entry.ready = inherit(entry.session, hello.lineage).then(
-    () => true,
-    () => {
-      write(socket, {
-        notice: 'Artifact inheritance failed. Reconnect before editing the Page or Shape Map.',
-      });
-      return false;
-    },
-  );
+  const initial = entry.history.length;
+  entry.ready = inherit(entry.session, hello.lineage).then(async () => {
+    if (initial !== hello.history.length) {
+      const restored = await restoreMapHistory(entry.session, hello.history, hello.lineage);
+      // Preserve live messages received during recovery, including on an already-open stream.
+      entry.history = restored.concat(entry.history.slice(initial));
+      if (sessions.has(id)) phone.broadcast({ history: entry.history, ...entry.state }, id);
+    }
+    return true;
+  }).catch(() => {
+    write(socket, {
+      notice: 'Artifact inheritance failed. Reconnect before editing the Page or Shape Map.',
+    });
+    return false;
+  });
   sessions.set(id, entry);
   if (!phone) {
     phone = dashboard(socket);

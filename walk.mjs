@@ -140,6 +140,9 @@ const model = createServer(async (req, res) => {
     return call('call_map_reply', 'reply_to_map_question', { questionId: firstQuestionId, answer: mapAnswer });
   if (text.endsWith('Which guard?'))
     return call('call_map_reply', 'reply_to_map_question', { questionId: issued, answer: 'The guard on patrol.' });
+  if (text.endsWith('Who is next?'))
+    return call('call_child_reply', 'reply_to_map_question', { questionId: issued, answer: 'The next patrol.' });
+  if (resultId === 'call_child_reply') return say('Child reply attempted.');
   if (text === 'Check unrelated question' || text === 'Check missing question')
     return call('call_map_check', 'reply_to_map_question', {
       questionId: text === 'Check missing question' ? missingQuestionId : firstQuestionId, answer: mapAnswer,
@@ -166,10 +169,15 @@ const model = createServer(async (req, res) => {
       questionId, replyId, revision: map.base, panel: panel.id, anchor,
     });
   }
-  if (['Check unrelated link', 'Check stale link', 'Check wrong panel'].includes(text)) {
+  if ([
+    'Check inherited link', 'Check inherited question', 'Check stale link', 'Check wrong panel', 'Clarify guard',
+  ].includes(text)) {
     const previous = data.messages.flatMap((m) => m.tool_calls || []).find((c) => c.id === 'call_link');
     if (!previous) return say('Missing link call.');
     const args = JSON.parse(previous.function.arguments);
+    if (text === 'Check inherited question' || text === 'Clarify guard')
+      return call(text === 'Clarify guard' ? 'call_map_later' : 'call_map_check',
+        'reply_to_map_question', { questionId: args.questionId, answer: laterAnswer });
     if (text === 'Check stale link') args.revision = firstRevision;
     if (text === 'Check wrong panel') args.panel = 'start';
     return call('call_check_link', 'link_map_exchange', args);
@@ -198,7 +206,7 @@ const model = createServer(async (req, res) => {
     return;
   }
   const previous = data.messages.at(-1).tool_call_id?.match(/^call_artifact_(\d)$/);
-  if (['private-0', 'Only one guard joins the game', 'desktop still here'].includes(text)) {
+  if (['private-0', 'Only one guard joins the game', 'Before clone join', 'desktop still here'].includes(text)) {
     const system = JSON.stringify(data.messages.filter((m) => m.role === 'system'));
     pagePrompts.push({
       text,
@@ -207,6 +215,9 @@ const model = createServer(async (req, res) => {
         'next batch', 'requested pauses and approval boundaries', 'continues while idle',
       ].every((phrase) => system.includes(phrase)),
       guided: system.includes('companion_page'),
+      mapGuidance: /reply_to_map_question|link_map_exchange|questionId|replyId/.test(system),
+      explicitReply: /reply_to_map_question[^.]*questionId/.test(system),
+      contextOnly: /link_map_exchange[^.]*replyId[^.]*context[^.]*not[^.]*approval/.test(system),
       tools:
         data.tools
           ?.map((t) => t.function.name)
@@ -1179,8 +1190,13 @@ try {
   console.log('PASS page isolation, diagram and revisions');
   await a.type('Only one guard joins the game');
   await a.expect(/Fixture artifacts ready/);
-  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, goals: false, tools: [] });
+  const disconnected = {
+    guided: false, goals: false, mapGuidance: false, explicitReply: false, contextOnly: false, tools: [],
+  };
+  assert.deepEqual(pagePrompts[0], { text: 'private-0', ...disconnected });
   assert.equal(pagePrompts[1].guided, true);
+  assert(pagePrompts[1].explicitReply, 'Shared guidance must explain how to attach a reply by ID');
+  assert(pagePrompts[1].contextOnly, 'Shared guidance must distinguish a historical link from approval');
   assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
   assert.deepEqual(
     pagePrompts[1].tools.sort(),
@@ -1208,6 +1224,8 @@ try {
   await priorButton.click();
   await p.getByText('Return to patrol', { exact: true }).waitFor();
   assert.deepEqual(await prior.locator('p').allTextContents(), ['Which guard?', 'The guard on patrol.']);
+  await a.type('Clarify guard');
+  await a.expect(/Clarification attempted/);
   console.log(
     'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
@@ -1220,21 +1238,44 @@ try {
   await a.type('/probe');
   const cloneId = (await a.expect(/SESSION=[a-f0-9-]+/)).slice(8);
   assert.notEqual(cloneId, a.id);
+  await a.type('Before clone join');
+  await a.expect(/Received: Before clone join — done/);
+  assert.deepEqual(pagePrompts.at(-1), { text: 'Before clone join', ...disconnected });
   await a.type('/join');
   await a.expect(/Joined Companion dashboard/);
   await card('Castle').click();
   await p.click('#openArtifact');
   await p.locator('#document').getByText('Two guards').waitFor();
-  await p.click('#openMap');
+  await p.click('#backChat');
+  const inherited = await snapshot();
+  assert.deepEqual([
+    inherited.filter((line) => line.mapQuestion).length,
+    inherited.filter((line) => line.mapReply).length,
+    inherited.filter((line) => line.mapLink).length,
+  ], [1, 2, 1], 'A clone can still navigate its branch’s original question, replies and prior link');
+  await priorButton.click();
   await p.getByText('Return to patrol', { exact: true }).waitFor();
-  await p.locator('.shape [data-anchor="guard--game"]').click();
-  await a.type('Check unrelated link');
+  assert.deepEqual(await prior.locator('p').allTextContents(), ['Which guard?', 'The guard on patrol.']);
+  await a.type('Check inherited link');
   await a.expect(/Link rejected/);
-  assert.equal(await p.locator('#threads > div').count(), 0);
-  assert.equal(await priorButton.count(), 0);
-  console.log(
-    'PASS /clone restores the drawing on /join but does not inherit or authorize exchange links',
-  );
+  await a.type('Check inherited question');
+  await a.expect(/Question rejected/);
+  assert.equal(await priorButton.count(), 1);
+  await prior.locator('button').click();
+  await p.getByText('Patrol and play', { exact: true }).waitFor();
+  assert.deepEqual(await p.locator('#threads p').allTextContents(), [
+    'Which guard?', 'The guard on patrol.', laterAnswer,
+  ]);
+  await p.fill('#question', 'Who is next?');
+  await p.click('#askPoint');
+  await p.locator('main').getByText('Child reply attempted.', { exact: true }).waitFor();
+  assert.equal(await replyButton.count(), 3);
+  await replyButton.last().click();
+  await p.getByText('Patrol and play', { exact: true }).waitFor();
+  assert.deepEqual(await p.locator('#threads > div').last().locator('p').allTextContents(), [
+    'Who is next?', 'The next patrol.',
+  ]);
+  console.log('PASS /clone navigates inherited exchanges read-only; replies target only new child questions');
   a.child.stdin.write('\x03');
   await sleep(150);
   a.child.stdin.write('\x03');
@@ -1351,7 +1392,7 @@ try {
   );
   await c.type('desktop still here');
   await c.expect(/Received: desktop still here/);
-  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, goals: false, tools: [] });
+  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', ...disconnected });
   await d.type('/remote disconnect');
   await sleep(800);
   await assert.rejects(p.request.get(url));

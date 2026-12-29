@@ -67,6 +67,110 @@ window.addEventListener('message', (event) => {
     frame.height = Math.min(680, Math.max(50, event.data.height + 4));
   if (follow) window.scrollTo(0, document.body.scrollHeight);
 });
+// One unsent thought per session per tab. Only the explicit send goes to Pi.
+let pageRevision,
+  currentRevision,
+  highlighted = '';
+const commentDialog = $('#commentDialog');
+function commentControls() {
+  const view = views.get(active),
+    draft = view?.comment;
+  $('#commentBar').hidden = workspace.hidden || mode !== 'page' || !pageRevision;
+  $('#commentPage').textContent = draft
+    ? 'Resume comment'
+    : highlighted
+      ? 'Quote selection'
+      : 'Comment on Page';
+  $('#commentStatus').textContent = view?.commentStatus || '';
+  if (!draft) {
+    $('#commentBody').value = '';
+    for (const id of ['#commentQuote', '#commentTarget', '#commentNotice']) $(id).textContent = '';
+    return;
+  }
+  const earlier = draft.revision !== currentRevision;
+  $('#commentTarget').textContent =
+    `${selected()?.name || 'Session'} · ${draft.revision.slice(0, 7)} · ${earlier ? 'Earlier revision' : 'Current revision'}`;
+  $('#commentBody').disabled = $('#discardComment').disabled = !!draft.sending;
+  $('#sendComment').disabled =
+    !draft.body.trim() ||
+    !!draft.sending ||
+    !connected ||
+    !loaded ||
+    waiting ||
+    !!selected()?.waiting;
+  $('#sendComment').textContent = selected()?.running ? 'Follow up' : 'Send to Pi';
+  $('#commentNotice').textContent = draft.notice || '';
+}
+document.addEventListener('selectionchange', () => {
+  if (workspace.hidden || mode !== 'page' || commentDialog.open) return;
+  const s = window.getSelection();
+  highlighted =
+    s && page.contains(s.anchorNode) && page.contains(s.focusNode) ? s.toString().trim() : '';
+  commentControls();
+});
+// Keep the selection when a pointer moves focus to the action button.
+$('#commentPage').onpointerdown = (e) => e.preventDefault();
+$('#commentPage').onclick = () => {
+  const view = views.get(active);
+  if (!view || !pageRevision) return;
+  if (!view.comment && highlighted.length > 2000) {
+    view.commentStatus = 'Select up to 2,000 characters.';
+    commentControls();
+    return;
+  }
+  view.commentStatus = '';
+  const draft = (view.comment ??= { revision: pageRevision, quote: highlighted, body: '' });
+  $('#commentQuote').textContent =
+    draft.quote || 'Whole Page · select text first to quote a passage.';
+  $('#commentBody').value = draft.body;
+  commentControls();
+  commentDialog.showModal();
+};
+$('#commentBody').oninput = (e) => {
+  views.get(active).comment.body = e.target.value;
+  commentControls();
+};
+$('#closeComment').onclick = () => commentDialog.close();
+commentDialog.onclose = () => {
+  $('#commentQuote').textContent = '';
+  $('#commentBody').value = '';
+};
+$('#discardComment').onclick = () => {
+  delete views.get(active).comment;
+  commentDialog.close();
+  commentControls();
+};
+$('#sendComment').onclick = async () => {
+  const id = active,
+    view = views.get(id),
+    draft = view?.comment;
+  if (!commentDialog.open || !draft || draft.sending || $('#sendComment').disabled) return;
+  const quote = draft.quote
+    ? '\n\nQuoted Page text (reference only):\n> ' + draft.quote.replaceAll('\n', '\n> ')
+    : '';
+  const body = `[Page feedback · revision ${draft.revision}]${quote}\n\nMy feedback:\n${draft.body.trim()}`;
+  draft.sending = true;
+  draft.notice = 'Submitting…';
+  commentControls();
+  try {
+    const response = await fetch('/send/' + id, {
+      method: 'POST',
+      headers: { ...headers(), 'Content-Type': 'text/plain' },
+      body,
+    });
+    draft.notice = (await response.text()) || (response.ok ? 'Submitted' : `Not sent (${response.status})`);
+    if (response.ok) {
+      view.commentStatus = draft.notice;
+      delete view.comment;
+      if (active === id) commentDialog.close();
+    }
+  } catch {
+    draft.notice = 'Delivery uncertain. Check chat before retrying.';
+  } finally {
+    draft.sending = false;
+    if (active === id) commentControls();
+  }
+};
 function paint(doc, panel, anchor) {
   const number = doc.revisions.length - doc.revisions.findIndex((entry) => entry.id === doc.revision);
   const latest = doc.revision === doc.current;
@@ -77,6 +181,10 @@ function paint(doc, panel, anchor) {
   const key = [doc.revision, doc.current, panel, anchor].join('/');
   if (displayed === key) return;
   displayed = key;
+  highlighted = '';
+  pageRevision = doc.current ? doc.revision : undefined;
+  currentRevision = doc.current;
+  commentControls();
   if (mode === 'map') drawMap(doc, panel, anchor);
   else {
     renderPage(doc.text);
@@ -137,6 +245,10 @@ function showPage(id, section, revision, changed, panel, anchor) {
   $('#shapeMap').hidden = true;
   page.hidden = mode === 'map';
   clearMap();
+  commentDialog.close();
+  highlighted = '';
+  pageRevision = currentRevision = undefined;
+  commentControls();
   if (changed || section) {
     clearImages(page);
     page.replaceChildren();

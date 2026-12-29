@@ -8,6 +8,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 - Preview on-demand macOS access with `/remote connect tailscale`. Direct HTTPS on the Mac’s tunnel address replaces the need for a Serve socket on this platform. Physical Mac-to-phone verification remains open in [#4](https://github.com/KirkDiggler/pi-companion/issues/4). Persistent Travel Mode remains Linux-only.
 
+- Comment on a Page or quote selected text. Pi can read the exact revision you saw without overwriting later edits.
+
 - Reorganized installation, pairing and Travel Mode instructions by use case. Removed references to versions that predate the public repository.
 
 - View and enlarge shared screenshots directly on a session Page without loading external images.

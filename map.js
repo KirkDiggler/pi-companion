@@ -2,7 +2,11 @@
 // The map is data. Only this client can build controls or submit text to a session.
 let mapDoc, sheet, focusItem;
 function mapReference(line) {
+  if (line.role === 'assistant' && line.mapReply)
+    return { ...line.mapReply, kind: 'reply', body: line.text };
   if (line.role !== 'user') return;
+  if (line.mapQuestion) return { ...line.mapQuestion, kind: 'question', body: line.text };
+  // Legacy questions and decisions remain navigable but cannot be targeted by ID.
   const match = line.text.match(
     /^Map (question|decision) · ([0-9a-f]{40}) \/ (\w+) \/ ([\w-]+)\n([^\n]+)\n([^\n]+)\n[\s\S]*?\n\n([\s\S]+)$/,
   );
@@ -12,25 +16,57 @@ function mapReference(line) {
 }
 function updateThreads(data) {
   const view = views.get(active);
-  if (data.history) view.refs = data.history.map(mapReference).filter(Boolean);
-  if (data.append) {
-    const ref = mapReference(data.append);
-    if (ref) (view.refs ??= []).push(ref);
+  if (data.history || !view.refs) {
+    view.refs = [];
+    view.replyIds = new Set();
   }
+  // Replay the same receipt just once in both chat and the drawing. A new answer has its own ID.
+  function collect(line) {
+    const ref = mapReference(line);
+    if (!ref) return true;
+    if (ref.replyId) {
+      if (view.replyIds.has(ref.replyId)) return false;
+      view.replyIds.add(ref.replyId);
+    }
+    view.refs.push(ref);
+    return true;
+  }
+  const history = data.history?.filter(collect);
+  const append = data.append && collect(data.append) ? data.append : undefined;
   showThread();
+  return { history, append };
 }
 function showThread() {
   $('#threads').replaceChildren();
   if (!focusItem) return;
-  for (const ref of views.get(active)?.refs || []) {
-    if (ref.revision !== mapDoc.revision || ref.panel !== sheet.id || ref.anchor !== focusItem.id)
-      continue;
-    const block = document.createElement('div'),
-      p = document.createElement('p');
+  const refs = views.get(active)?.refs || [],
+    questions = new Map();
+  const here = (ref) =>
+    ref.revision === mapDoc.revision && ref.panel === sheet.id && ref.anchor === focusItem.id;
+  for (const ref of refs) {
+    if (ref.kind === 'reply') continue;
+    const block = here(ref) ? document.createElement('div') : null;
+    // Ambiguous IDs are never answer targets, even across selections.
+    if (ref.questionId) questions.set(ref.questionId, questions.has(ref.questionId) ? null : block);
+    if (!block) continue;
     block.textContent = ref.kind === 'decision' ? 'Decision' : 'Question';
+    const p = document.createElement('p');
     p.textContent = ref.body;
     block.append(p);
     $('#threads').append(block);
+  }
+  // Resolve after collecting the questions so ordering cannot retarget a reply.
+  for (const ref of refs) {
+    if (ref.kind !== 'reply' || !here(ref)) continue;
+    const block = questions.get(ref.questionId);
+    if (!block) continue;
+    const reply = document.createElement('div'),
+      p = document.createElement('p');
+    reply.className = 'mapReply';
+    reply.textContent = 'Pi replied';
+    p.textContent = ref.body;
+    reply.append(p);
+    block.append(reply);
   }
 }
 function clearMap() {

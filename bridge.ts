@@ -2,12 +2,22 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { joinHub, listenLines, write } from './local.mjs';
 import { lineage } from './lineage.mjs';
+import { mapLine, questionType, replyTool, resolveQuestion } from './map-chat.mjs';
 import { readFileSync } from 'node:fs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';
 
-type Line = { role: 'user' | 'assistant'; text: string; image?: string };
-function line(message: any): Line | undefined {
+type MapQuestion = { questionId: string; revision: string; panel: string; anchor: string; name: string };
+type Line = {
+  role: 'user' | 'assistant';
+  text: string;
+  image?: string;
+  mapQuestion?: MapQuestion;
+  mapReply?: MapQuestion & { replyId: string };
+};
+function line(message: any, session: string): Line | undefined {
+  const mapped = mapLine(message, session);
+  if (mapped) return mapped;
   // Pi persists successful tool results on the branch. Never interpret chat text as a path.
   if (message.role === 'toolResult' && message.toolName === 'share_image' && !message.isError) {
     const image = message.details?.attachment;
@@ -102,7 +112,7 @@ export default function (pi: ExtensionAPI) {
     'ui_prompt_start',
     'ui_prompt_end',
   ] as const) {
-    pi.on(key, (event: any) => {
+    pi.on(key, (event: any, ctx) => {
       if (!socket) return;
       let append: Line | undefined;
       switch (event.type) {
@@ -127,11 +137,11 @@ export default function (pi: ExtensionAPI) {
           tools.delete(event.toolCallId);
           break;
         case 'message_update':
-          draft = line(event.message);
+          draft = line(event.message, ctx.sessionManager.getSessionId());
           break;
         case 'message_end':
           draft = undefined;
-          append = line(event.message);
+          append = line(event.message, ctx.sessionManager.getSessionId());
           break;
       }
       write(socket, { state: { ...state(), append } });
@@ -175,6 +185,16 @@ export default function (pi: ExtensionAPI) {
       parameters: Type.Object({ ...changes, markdown: Type.String() }),
     },
     {
+      name: replyTool,
+      label: 'Answer map question',
+      description:
+        'Use this to answer a Map question beside the original selection in Companion. Copy its exact questionId. Give a plain-text answer, not an approval. Ordinary chat does not attach to the question.',
+      parameters: Type.Object({
+        questionId: Type.String(),
+        answer: Type.String({ minLength: 1, maxLength: 4000 }),
+      }),
+    },
+    {
       name: 'read_shape_map',
       label: 'Read session map',
       description:
@@ -209,7 +229,24 @@ export default function (pi: ExtensionAPI) {
       ...definition,
       async execute(_id, args, signal, _progress, ctx) {
         if (signal?.aborted || !shared(ctx)) throw Error('No active Companion session.');
+        if (definition.name === replyTool) {
+          const session = ctx.sessionManager.getSessionId();
+          const questions = ctx.sessionManager
+            .getBranch()
+            .filter((entry) => entry.type === 'custom_message')
+            .map((entry) => mapLine(entry, session));
+          resolveQuestion(questions, args.questionId);
+        }
         const text = await contribute({ artifact: { operation: definition.name, args } });
+        if (definition.name === replyTool) {
+          const mapReply = JSON.parse(text);
+          return {
+            content: [
+              { type: 'text', text: `Answered map question ${mapReply.questionId}: ${mapReply.answer}` },
+            ],
+            details: { mapReply },
+          };
+        }
         if (definition.name === 'share_image') {
           const attachment = JSON.parse(text);
           const caption = attachment.caption.replace(/[\s\[\]]+/g, ' ').trim() || 'Image';
@@ -409,7 +446,17 @@ When showing a local screenshot or mockup to the user, use share_image with its 
                   { type: 'image' as const, mimeType: 'image/webp', data: event.photo.data },
                 ]
               : event.text;
-            pi.sendUserMessage(content, { deliverAs: 'followUp', expandPromptTemplates: false });
+            if (event.question)
+              pi.sendMessage(
+                {
+                  customType: questionType,
+                  content: event.text,
+                  display: true,
+                  details: { session: manager.getSessionId() },
+                },
+                { deliverAs: 'followUp', triggerTurn: true },
+              );
+            else pi.sendUserMessage(content, { deliverAs: 'followUp', expandPromptTemplates: false });
             result = [202, busy ? 'Submitted as follow-up' : 'Submitted'];
           } catch {
             result = [503, 'Could not submit to Pi'];
@@ -418,8 +465,8 @@ When showing a local screenshot or mockup to the user, use share_image with its 
       });
       const history = [];
       for (const entry of branch) {
-        if (entry.type !== 'message') continue;
-        const item = line(entry.message);
+        if (entry.type !== 'message' && entry.type !== 'custom_message') continue;
+        const item = line(entry.type === 'message' ? entry.message : entry, manager.getSessionId());
         if (item) history.push(item);
       }
       write(peer, {

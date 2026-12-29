@@ -506,10 +506,11 @@ export function startPhone(
             const result = dispatch(JSON.parse(body), client.id);
             return reply(result.status, JSON.stringify(result), 'application/json');
           }
-          const text = selection ? await point(id, revision, JSON.parse(body)) : body.trim();
+          const target = selection && JSON.parse(body);
+          const text = selection ? await point(id, revision, target) : body.trim();
           if (closed || res.destroyed) return;
           if (!authorized()) return reply(401);
-          const [code, message] = await send(id, text);
+          const [code, message] = await send(id, text, { question: target?.kind === 'question' });
           reply(code, message);
         } catch (error) {
           if (error instanceof SyntaxError) return reply(400, 'Invalid selection');

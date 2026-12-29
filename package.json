@@ -36,6 +36,7 @@
     "images.mjs",
     "document.mjs",
     "shape.mjs",
+    "map-chat.mjs",
     "publish-map.mjs",
     "index.html",
     "phone.js",

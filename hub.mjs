@@ -11,7 +11,8 @@ import { read, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
 import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
-import { loadMap, point } from './shape.mjs';
+import { loadMap, point, replyToMapQuestion } from './shape.mjs';
+import { replyTool } from './map-chat.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -41,14 +42,14 @@ async function upload(id, text, bytes, authorized) {
   if (!target) return [410, 'Session disconnected'];
   const key = await storeImage(target.session, bytes);
   const result = authorized()
-    ? await send(id, text, { id: key, data: bytes.toString('base64') })
+    ? await send(id, text, { photo: { id: key, data: bytes.toString('base64') } })
     : [401, 'Unlock Companion again.'];
   // An interrupted acknowledgement is ambiguous: keep the copy for eventual history.
   if ([401, 409, 410, 503].includes(result[0]) && !result[1].includes('Check delivery'))
     await discardImage(target.session, key);
   return result;
 }
-function send(id, text, photo) {
+function send(id, text, { photo, question } = {}) {
   const target = sessions.get(id);
   if (!target) return [410, 'Session disconnected'];
   const request = randomUUID();
@@ -63,7 +64,7 @@ function send(id, text, photo) {
       resolve(result);
     }
     pending.set(request, { id, finish });
-    write(target.socket, { request, text, photo });
+    write(target.socket, { request, text, photo, question });
   });
 }
 function stop() {
@@ -261,7 +262,11 @@ const server = createServer((socket) => {
       const job =
         operation === 'share_image'
           ? shareImage(entry.session, args)
-          : readySession(entry.id).then((session) => artifactTool(session, operation, args));
+          : readySession(entry.id).then((session) =>
+              operation === replyTool
+                ? replyToMapQuestion(session, entry.history, args)
+                : artifactTool(session, operation, args),
+            );
       job
         .then((result) => {
           write(socket, { ack: msg.contribution, notice: JSON.stringify(result) });

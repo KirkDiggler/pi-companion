@@ -1,5 +1,7 @@
 // Import only the shape-map vocabulary. Never serve the author's HTML, scripts or CSS.
+import { randomUUID } from 'node:crypto';
 import { parse } from 'parse5';
+import { resolveQuestion } from './map-chat.mjs';
 import { read, save } from './artifact.mjs';
 const attr = (n, k) => n?.attrs?.find((a) => a.name === k)?.value || '';
 const kids = (n) => n?.childNodes || [];
@@ -132,6 +134,12 @@ export async function loadMap(session, revision = '') {
 function refuse(status, message) {
   throw Object.assign(Error(message), { status });
 }
+function selection(doc, panel, anchor) {
+  const sheet = doc.panels.find((p) => p.id === panel),
+    item = sheet?.items.find((i) => i.id === anchor);
+  if (!item) refuse(404, 'Unknown map selection.');
+  return { sheet, item, name: item.name + (item.label ? ' · ' + item.label : '') };
+}
 export async function point(session, revision, request) {
   const { panel, anchor, kind, text: body } = request || {};
   if (
@@ -145,18 +153,39 @@ export async function point(session, revision, request) {
   const doc = await loadMap(session, revision).catch(() =>
     refuse(404, 'Unknown revision for this session.'),
   );
-  const sheet = doc.panels.find((p) => p.id === panel),
-    item = sheet?.items.find((i) => i.id === anchor);
-  if (!item) refuse(404, 'Unknown map selection.');
+  const { sheet, item, name } = selection(doc, panel, anchor);
   if (kind === 'decision' && doc.current !== revision)
     refuse(409, 'The map changed. Review the current drawing before deciding.');
-  const context = item.from ? sheet.items.filter((i) => i.id === item.from || i.id === item.to) : [item];
+  const context = item.from
+    ? sheet.items.filter((i) => i.id === item.from || i.id === item.to)
+    : [item];
+  const reference = kind === 'question' ? ` · questionId: ${randomUUID()}` : '';
   return [
-    `Map ${kind} · ${revision} / ${panel} / ${anchor}`,
+    `Map ${kind} · ${revision} / ${panel} / ${anchor}${reference}`,
     `${doc.title} · ${sheet.title}`,
-    item.name + (item.label ? ' · ' + item.label : ''),
+    name,
     ...context.map((n) => n.name + ' — ' + n.fields.join('; ')),
     '',
     body.trim(),
   ].join('\n');
+}
+
+export async function replyToMapQuestion(session, history, { questionId, answer }) {
+  if (typeof answer !== 'string' || !answer.trim() || answer.length > 4000)
+    throw Error('Enter a map answer of up to 4000 characters.');
+  const { revision, panel, anchor, name } = resolveQuestion(history, questionId);
+  // A question may have been asked on an earlier drawing. Never substitute today's selection.
+  const doc = await loadMap(session, revision);
+  if (selection(doc, panel, anchor).name !== name)
+    throw Error('Unknown map selection for this question.');
+  return {
+    session,
+    questionId,
+    revision,
+    panel,
+    anchor,
+    name,
+    replyId: randomUUID(),
+    answer: answer.trim(),
+  };
 }

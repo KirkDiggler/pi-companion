@@ -167,6 +167,15 @@
 #threads p {
   color: #e7f3ef;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mapReply {
+  border-left: 2px solid var(--mint);
+  padding-left: 12px;
+  margin-left: 4px;
+}
+.mapReply p {
+  margin-top: 4px;
 }
 #allPoints button {
   width: 100%;
@@ -183,7 +192,8 @@
   width: 100%;
   margin: 9px 0;
 }
-article.user p {
+article.user p,
+article .pointRef + p {
   white-space: pre-wrap;
 }
 @media (max-width: 600px) {

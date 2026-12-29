@@ -17,7 +17,10 @@ process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
 const starts = [];
 const pagePrompts = [];
-let imageReceipt;
+let imageReceipt, firstQuestionId;
+const secondQuestion = 'Can I share a <draft> preview?',
+  mapAnswer = 'The reader opens the published copy.\nEdits to <draft> stay separate.',
+  missingQuestionId = '11111111-1111-4111-8111-111111111111';
 const pageCalls = [
   ['read_page', {}],
   [
@@ -114,6 +117,38 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  if (text.endsWith('Why does this go through here?'))
+    firstQuestionId = text.match(/ · questionId: ([a-f0-9-]{36})\n/)?.[1];
+  const reply = text.endsWith(secondQuestion) || text === 'Check unrelated question';
+  if (reply || text === 'Check missing question') {
+    const questionId = reply ? firstQuestionId : missingQuestionId;
+    push({
+      role: 'assistant',
+      tool_calls: [
+        {
+          index: 0,
+          id: 'call_map_reply',
+          type: 'function',
+          function: {
+            name: 'reply_to_map_question',
+            arguments: JSON.stringify({ questionId, answer: mapAnswer }),
+          },
+        },
+      ],
+    });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  if (data.messages.at(-1).tool_call_id === 'call_map_reply') {
+    push({
+      role: 'assistant',
+      content: /unknown|ambiguous/i.test(text) ? 'Question rejected.' : 'Reply attempted.',
+    });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   const pin = text.match(/^\[Page feedback · revision ([a-f0-9]{40})\]/);
   if (pin && data.messages.at(-1).role === 'user') {
     push({ role: 'assistant', tool_calls: [{
@@ -142,8 +177,9 @@ const model = createServer(async (req, res) => {
       ].every((phrase) => system.includes(phrase)),
       guided: system.includes('companion_page'),
       tools:
-        data.tools?.map((t) => t.function.name).filter((n) => pageCalls.some(([name]) => name === n)) ||
-        [],
+        data.tools
+          ?.map((t) => t.function.name)
+          .filter((n) => n === 'reply_to_map_question' || pageCalls.some(([name]) => name === n)) || [],
     });
   }
   if (text === 'The guard returns after play' || previous?.[1] === '4' || previous?.[1] === '5') {
@@ -919,7 +955,46 @@ try {
   for (const term of [v1, 'Document', 'Reader', 'preview', 'Why does this go through here?'])
     assert(answer.includes(term), term);
   assert.equal(await p.inputValue('textarea:first-of-type >> nth=0'), 'draft for Rules');
+  await p.locator('.pointRef').last().click();
+  await p.fill('#question', secondQuestion);
+  await p.click('#askPoint');
+  await p.locator('main').getByText('Reply attempted.', { exact: true }).waitFor();
+  const replyButton = p.locator('main article.assistant .pointRef');
+  await replyButton.click();
+  const checkMapReply = async () => {
+    const threads = p.locator('#threads > div');
+    await threads.nth(1).waitFor();
+    assert.equal(await threads.count(), 2);
+    assert.deepEqual(await threads.first().locator('p').allTextContents(), [
+      'Why does this go through here?',
+      mapAnswer,
+    ]);
+    assert.deepEqual(await threads.last().locator('p').allTextContents(), [secondQuestion]);
+    assert.equal(await p.locator('#threads draft, main article draft').count(), 0);
+    assert.equal(await replyButton.count(), 1);
+    assert.equal(await p.locator('main article.assistant .pointRef + p').textContent(), mapAnswer);
+  };
+  await checkMapReply();
+  await p.locator('#pointPanel').screenshot({ path: '.superpowers/map-reply.png' });
+  // Replay the same receipt: neither the map nor chat should show a second copy.
+  await p.evaluate(() => {
+    const reply = views.get(active).refs.find((ref) => ref.kind === 'reply');
+    transcript({ append: { role: 'assistant', text: reply.body, mapReply: reply } });
+  });
+  await checkMapReply();
+  await b.type('Check missing question');
+  await b.expect(/Question rejected/);
+  await d.type('Check unrelated question');
+  await d.expect(/Question rejected/);
+  await p.click('#sessions');
+  await card('Rules').click();
+  await replyButton.click();
+  await checkMapReply();
+  console.log(
+    'PASS explicit answer on only the first of two map questions, reopen and reject missing or unrelated IDs',
+  );
   const v2 = await publish(b.id, v1, html, 'Review map');
+  await p.click('#backChat');
   await p.locator('.pointRef').last().click();
   await p.getByText(/Revision 1 · Earlier/).waitFor();
   assert(await p.isDisabled('#decidePoint'));
@@ -939,6 +1014,10 @@ try {
   await p.getByText(/Revision 2 · Current/).waitFor();
   await p.locator('[data-panel="preview"]').click();
   await p.locator('.shape [data-anchor="document--reader"]').click();
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  const legacy = `Map question · ${v2} / preview / document--reader\nDocument preview\nDocument → Reader\nContext\n\nOlder question?`;
+  assert.equal(await api('/send/' + bId, legacy), 202);
+  await p.locator('#threads').getByText('Older question?', { exact: true }).waitFor();
   await p.fill('#question', 'Keep the shared standing.');
   await p.click('#decidePoint');
   await p
@@ -949,7 +1028,7 @@ try {
   await p.click('#sessions');
   await card('Web Client').click();
   await p.getByText('private-3', { exact: true }).waitFor();
-  assert(!/shared standing|Why does this/.test(await p.locator('main').innerText()));
+  assert(!/shared standing|Why does this|published copy/.test(await p.locator('main').innerText()));
   await p.click('#sessions');
   await card('Rules').click();
   await p.locator('.pointRef').last().click();
@@ -1018,7 +1097,10 @@ try {
   assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, goals: false, tools: [] });
   assert.equal(pagePrompts[1].guided, true);
   assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
-  assert.deepEqual(pagePrompts[1].tools.sort(), pageCalls.map(([name]) => name).sort());
+  assert.deepEqual(
+    pagePrompts[1].tools.sort(),
+    [...pageCalls.map(([name]) => name), 'reply_to_map_question'].sort(),
+  );
   await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
   const sharedPreview = p.locator('#document img[alt="Castle screenshot detail"]');
   await sharedPreview.waitFor();
@@ -1070,10 +1152,19 @@ try {
   await p.fill('textarea', 'survived');
   await p.click('#composer button');
   await p.getByText('Received: survived — done.').waitFor();
+  b.reset();
+  await b.type('/reload');
+  await b.expect(/Rejoined Companion/);
+  await card('Rules').click();
+  const rejoinedId = await card('Rules').getAttribute('data-id');
+  assert.notEqual(rejoinedId, bId);
+  await replyButton.click();
+  await checkMapReply();
+  console.log('PASS map answer restored once from the Pi branch after reload');
   await b.type('/new');
   await card('Web Client').waitFor();
-  assert.equal(await api('/send/' + bId, 'not delivered'), 410);
-  assert.equal(await api('/artifact/' + bId), 410);
+  assert.equal(await api('/send/' + rejoinedId, 'not delivered'), 410);
+  assert.equal(await api('/artifact/' + rejoinedId), 410);
   await p.reload();
   await card('Web Client').waitFor();
   assert.equal(await p.locator('.session').count(), 2);

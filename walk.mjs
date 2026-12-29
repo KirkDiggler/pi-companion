@@ -3,6 +3,7 @@ import { chromium } from 'playwright-core';
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, copyFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { sampleGap, workspace } from './fixture.mjs';
 import { createServer as tcpServer } from 'node:net';
@@ -82,13 +83,14 @@ if (launchTest) {
   );
 }
 const model = createServer(async (req, res) => {
+  if (req.url === '/compact-hook') return model.emit('compact-hook', () => res.end());
   let input = '';
   for await (const b of req) input += b;
   const data = JSON.parse(input);
   const content = data.messages.at(-1).content;
   const text = typeof content === 'string' ? content : content[0].text;
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  function push(delta, finish_reason = null) {
+  function push(delta, finish_reason = null, usage) {
     res.write(
       'data: ' +
         JSON.stringify({
@@ -96,6 +98,7 @@ const model = createServer(async (req, res) => {
           object: 'chat.completion.chunk',
           created: 1,
           model: 'demo',
+          usage,
           choices: [{ index: 0, delta, finish_reason }],
         }) +
         '\n\n',
@@ -129,6 +132,21 @@ const model = createServer(async (req, res) => {
     push({ role: 'assistant', content });
     push({}, 'stop');
     res.end('data: [DONE]\n\n');
+  }
+  if (text.startsWith('<conversation>')) {
+    const finish = (reason = 'stop') => {
+      push({ role: 'assistant', content: 'Walk checkpoint.' });
+      push({}, reason);
+      res.end('data: [DONE]\n\n');
+    };
+    if (!model.emit('summary', finish)) finish(); // Pi may also summarize a split turn.
+    return;
+  }
+  if (text === 'Hold this turn') return model.emit('turn', () => say('Turn finished.'));
+  if (text === 'Trigger automatic compaction') {
+    push({ role: 'assistant', content: 'Reached the context threshold.' });
+    push({}, 'stop', { prompt_tokens: 120000, completion_tokens: 1, total_tokens: 120001 });
+    return res.end('data: [DONE]\n\n');
   }
   const resultId = data.messages.at(-1).tool_call_id;
   const issued = text.match(/ · questionId: ([a-f0-9-]{36})\n/)?.[1];
@@ -419,6 +437,24 @@ async function terminal(i) {
   const dir = root + '/' + i;
   mkdirSync(dir, { recursive: true });
   if (i !== 0) piPackage(dir, 'install');
+  if (i === 1) {
+    // Keep the fixture small. Load a second extension after Companion to stall the success hook.
+    const settings = JSON.parse(readFileSync(dir + '/settings.json', 'utf8'));
+    settings.compaction = { keepRecentTokens: 32 };
+    settings.packages.push(dir + '/compact.ts');
+    writeFileSync(dir + '/settings.json', JSON.stringify(settings));
+    writeFileSync(dir + '/compact.ts', `
+      import { appendFileSync } from 'node:fs';
+      export default function(pi) {
+        for (const type of ['agent_start', 'session_before_compact', 'session_compact', 'session_compact_failed'])
+          pi.on(type, async event => {
+            appendFileSync('${root}/events', type + ':' + (event.reason || '') + '\\n');
+            if (type === 'session_compact' && event.reason === 'manual')
+              await fetch('http://127.0.0.1:${model.address().port}/compact-hook');
+          });
+      }
+    `);
+  }
   writeFileSync(
     dir + '/models.json',
     JSON.stringify({
@@ -1182,6 +1218,98 @@ try {
     await p.locator('#document a').first().getAttribute('href'),
     'https://example.org/studio',
   );
+
+  await p.click('#backChat');
+  const blocked = (phase) => once(model, phase, { signal: AbortSignal.timeout(10000) });
+  const events = () => readFileSync(root + '/events', 'utf8').trim().split('\n');
+  const submit = async (button, path) => {
+    const [response] = await Promise.all([p.waitForResponse(url + path), p.click(button)]);
+    return response;
+  };
+  const pointPath = `point/${bId}/${v2}`;
+  const sendPath = `send/${bId}`;
+  const ask = (text) => api('/' + pointPath, JSON.stringify({
+    panel: 'preview', anchor: 'document', kind: 'question', text,
+  }));
+  for (const outcome of ['cancel', 'failure', 'success', 'success with a new turn']) {
+    const message = 'Retry chat after ' + outcome;
+    const question = 'Retry question after ' + outcome;
+    const start = events().length;
+    const summary = blocked('summary');
+    b.reset();
+    await b.type('/compact');
+    const [finish] = await summary;
+    await p.fill('#composer textarea', message);
+    const sent = await submit('#composer button', sendPath);
+    await p.click('#openArtifact');
+    await p.click('#openMap');
+    await p.locator('[data-panel="preview"]').click();
+    await p.locator('.shape [data-anchor="document"]').click();
+    await p.fill('#question', question);
+    const asked = await submit('#askPoint', pointPath);
+    assert.deepEqual(
+      [sent.status(), asked.status(), events().slice(start)],
+      [503, 503, ['session_before_compact:manual']],
+      'Neither chat nor a custom map question may start a turn during /compact',
+    );
+    await p.locator('#pointNotice').getByText(/compact.*retry/i).waitFor();
+    assert.match(await p.textContent('#result'), /compact.*retry/i);
+    assert(await p.isHidden('#latest'), 'Compaction is not a stale drawing');
+    assert.equal(await p.inputValue('#composer textarea'), message);
+    assert.equal(await p.inputValue('#question'), question);
+    if (outcome === 'cancel') {
+      b.esc();
+      await b.expect(/Compaction cancelled/);
+    } else if (outcome === 'failure') {
+      finish('length');
+      await b.expect(/Compaction failed: .*token cap/);
+    } else {
+      const hook = blocked('compact-hook');
+      finish();
+      const [release] = await hook;
+      assert.equal(await api('/' + sendPath, message), 503, 'Pi still awaits session_compact handlers');
+      assert.equal(await ask(question), 503);
+      b.reset();
+      release();
+      await b.expect(/Compacted from/);
+    }
+    assert.deepEqual(events().slice(start), [
+      'session_before_compact:manual',
+      outcome.startsWith('success') ? 'session_compact:manual' : 'session_compact_failed:manual',
+    ]);
+    // After success, start a terminal turn before the browser can observe an idle session.
+    let resume;
+    if (outcome === 'success with a new turn') {
+      const turn = blocked('turn');
+      await b.type('Hold this turn');
+      [resume] = await turn;
+    }
+    const retry = await submit('#askPoint', pointPath);
+    assert.equal(retry.status(), 202);
+    const answer = p.locator('main article.assistant').getByText(question + ' — done.');
+    if (!resume) await answer.waitFor();
+    const chat = await submit('#composer button', sendPath);
+    assert.equal(chat.status(), 202);
+    if (resume) {
+      assert.match(await retry.text(), /follow-up/);
+      assert.match(await chat.text(), /follow-up/);
+      resume();
+      await answer.waitFor();
+    }
+    await p.getByText(`Received: ${message} — done.`, { exact: true }).waitFor();
+    console.log('PASS manual compaction blocks both sends, keeps both drafts and permits retry after ' + outcome);
+  }
+  const threshold = blocked('summary');
+  await b.type('Trigger automatic compaction');
+  const [resume] = await threshold;
+  assert.equal(events().at(-1), 'session_before_compact:threshold');
+  assert.equal(await api('/' + sendPath, 'Chat during summary'), 202);
+  assert.equal(await ask('Question during summary'), 202);
+  resume();
+  await p.getByText('Received: Chat during summary — done.', { exact: true }).waitFor();
+  await p.locator('main article.assistant').getByText('Question during summary — done.').waitFor();
+  console.log('PASS chat and map follow-ups delivered during a turn and across automatic compaction');
+
   await p.click('#sessions');
   await card('Castle').click();
   await p.click('#openArtifact');

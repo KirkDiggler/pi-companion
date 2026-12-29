@@ -4,7 +4,9 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
-- Pi can answer a specific Shape Map question in place and link a selected prior exchange to a revised drawing. The link shows read-only context, not a new answer or approval. **View original** returns to the source revision.
+- Pi can answer a specific Shape Map question in place and link a selected prior exchange to a revised drawing. `reply_to_map_question` now returns JSON with `questionId`, `replyId` and `answer` to the model. Historical links show read-only context, not a new answer or approval. **View original** returns to the source revision.
+
+- During manual `/compact`, browser sends now keep the draft and ask you to retry instead of reporting a dropped message as submitted or starting a turn for a map question.
 
 - Shared sessions now receive guidance to track outcomes, evidence and which goals need your input.
 

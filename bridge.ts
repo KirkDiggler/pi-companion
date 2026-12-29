@@ -103,6 +103,15 @@ export default function (pi: ExtensionAPI) {
     leave(ctx);
   });
   pi.on('session_tree', (_, ctx) => leave(ctx));
+  // Pi still rejects prompts while it awaits session_compact handlers. After success,
+  // release on observed idle or the next run (including pre-run automatic compaction).
+  let manualCompaction = false;
+  pi.on('session_before_compact', ({ reason }) => {
+    manualCompaction = reason === 'manual';
+  });
+  pi.on('session_compact_failed', ({ reason }) => {
+    if (reason === 'manual') manualCompaction = false;
+  });
   pi.on('session_info_changed', (event, ctx) => {
     if (socket) write(socket, { name: event.name?.trim() || name(ctx) });
   });
@@ -291,6 +300,7 @@ export default function (pi: ExtensionAPI) {
   const names = new Set([...artifacts.map((tool) => tool.name), ...dispatchTools]);
   let permitted: string[] | undefined;
   pi.on('before_agent_start', (event, ctx) => {
+    manualCompaction = false;
     const prompt = event.systemPromptOptions;
     permitted ??= prompt.selectedTools.filter((name) => names.has(name));
     delete prompt.sections.companion_map;
@@ -460,7 +470,9 @@ When showing a local screenshot or mockup to the user, use share_image with its 
         else if (event.notice) ctx.ui.notify(event.notice, 'info');
         if (!event.request) return;
         let result;
-        if (waiting) result = [409, 'Answer the prompt in the terminal'];
+        if (manualCompaction && ctx.isIdle()) manualCompaction = false;
+        if (manualCompaction) result = [503, 'Pi is compacting this session. Retry when it finishes.'];
+        else if (waiting) result = [409, 'Answer the prompt in the terminal'];
         else if (event.photo && !ctx.model?.input.includes('image'))
           result = [409, 'Choose an image-capable model in Pi before sending photos.'];
         else

@@ -115,8 +115,12 @@ const model = createServer(async (req, res) => {
   }
   const previous = data.messages.at(-1).tool_call_id?.match(/^call_artifact_(\d)$/);
   if (['private-0', 'Only one guard joins the game', 'desktop still here'].includes(text)) {
+    const system = JSON.stringify(data.messages.filter((m) => m.role === 'system'));
     pagePrompts.push({
       text,
+      goals: ['multiple goals', 'what each question blocks', 'independent authorized work'].every(
+        (phrase) => system.includes(phrase),
+      ),
       guided: data.messages.some(
         (m) => m.role === 'system' && JSON.stringify(m.content).includes('companion_page'),
       ),
@@ -956,8 +960,9 @@ try {
   console.log('PASS page isolation, diagram and revisions');
   await a.type('Only one guard joins the game');
   await a.expect(/Fixture artifacts ready/);
-  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, tools: [] });
+  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, goals: false, tools: [] });
   assert.equal(pagePrompts[1].guided, true);
+  assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
   assert.deepEqual(pagePrompts[1].tools.sort(), pageCalls.map(([name]) => name).sort());
   await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
   await p.click('#openMap');
@@ -1098,7 +1103,7 @@ try {
   );
   await c.type('desktop still here');
   await c.expect(/Received: desktop still here/);
-  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, tools: [] });
+  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, goals: false, tools: [] });
   await d.type('/remote disconnect');
   await sleep(800);
   await assert.rejects(p.request.get(url));

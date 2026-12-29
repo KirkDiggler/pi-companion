@@ -78,7 +78,7 @@ Use still JPEG, PNG or WebP files up to 12 MiB and 24 MP. The relay corrects ori
 
 ### Pages and Shape Maps
 
-Open **Page** to see the session’s current understanding, decisions and next steps. The agent receives guidance to maintain it during normal work, not a separate background prompt. A new Page may be empty. Try asking, “Summarize what we decided on the Page and draw the dependencies as a Shape Map.” You can also ask the agent not to publish.
+Open **Page** to see the session’s current understanding, decisions and next steps. The agent receives guidance to maintain it during normal work, not a separate background prompt. For multi-goal work, the guidance asks Pi to show what success looks like, verified progress, the next batch and which work depends on your answers. This is guidance, not a scheduler: the Page cannot wake an idle session or authorize more work. A new Page may be empty. Try asking, “Summarize what we decided on the Page and draw the dependencies as a Shape Map.” You can also ask the agent not to publish.
 
 Select **Shape map**, then a component or connection. Preview the context and choose **Ask Pi** or **Send decision**. The chat reference opens that revision. If the map changes during a question, **Latest** opens the new version. Older revisions accept questions but not new decisions.
 

@@ -110,7 +110,7 @@ A revised map starts with no carried-over discussion, even when names or IDs sta
 
 In a shared fork or clone, inherited exchanges on the copied branch are read-only when their drawings are available. Ask a new question to continue the discussion in that session.
 
-If you use an explicit Pi tool allowlist, include `reply_to_map_question` and `link_map_exchange` for these Map actions, and `public_activity_heading` if you want optional activity headings. For section edits include `get_section` and `update_section`, plus `list_sections` for discovery. While connected, Companion uses the incoming tool selection for that turn to decide which guidance to add. It does not restore tools removed from the prompt by earlier handlers. Dispatch still requires its separate opt-in. A later handler can still change the prompt.
+If you use an explicit Pi tool allowlist, include `reply_to_map_question` and `link_map_exchange` for these Map actions, and `public_activity_heading` if you want optional activity headings. Proactive Page maintenance guidance is gated on `update_page` being selected; include `read_page` as well for whole-Page reads and edits. For section edits include `get_section` and `update_section`, plus `list_sections` for discovery. The section pair provides localized-edit how-to guidance, not proactive maintenance scheduling on its own. While connected, Companion uses the incoming tool selection for that turn to decide which guidance to add. It does not restore tools removed from the prompt by earlier handlers. Dispatch still requires its separate opt-in. A later handler can still change the prompt.
 
 `reply_to_map_question` returns the answer, `questionId` and `replyId` to the model. Pi needs both IDs to create a historical link with `link_map_exchange` on the active branch. Compaction can remove those IDs from model context, but existing links remain readable. For both generated and custom maps, use `read_shape_map`’s current `base` as `revision`, the chosen panel’s `id` as `panel` and one of its `items[].id` values as `anchor`. Stale or missing destinations are rejected.
 
@@ -171,6 +171,7 @@ From a trusted checkout:
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
 npm test
+npm run walk:sections
 npm run walk:host
 npm run walk:travel
 # Additional Linux checks
@@ -178,6 +179,6 @@ npm run walk
 npm run walk:dispatch
 ```
 
-`walk:host` installs Git **HEAD**, not uncommitted changes, through a temporary local mirror. It exercises two real Pi RPC processes and Chrome with a scripted model. Set `CHROME` to override the browser path. The Linux terminal walks require `script`; dispatch also needs Xvfb, `xauth`, private D-Bus, Konsole and `xwininfo`. The travel walk uses a simulated Linux Serve proxy, a simulated Mac tunnel on loopback and virtual authenticators. It does not use a real tailnet, phone or personal passkeys.
+`walk:sections` exercises Page and section tools using a disposable local Pi and scripted provider, without a browser or personal Pi state. `walk:host` installs Git **HEAD**, not uncommitted changes, through a temporary local mirror. It exercises two real Pi RPC processes and Chrome with a scripted model. Set `CHROME` to override the browser path. The Linux terminal walks require `script`; dispatch also needs Xvfb, `xauth`, private D-Bus, Konsole and `xwininfo`. The travel walk uses a simulated Linux Serve proxy, a simulated Mac tunnel on loopback and virtual authenticators. It does not use a real tailnet, phone or personal passkeys.
 
 [Changelog](CHANGELOG.md) · [Security and privacy](SECURITY.md) · [MIT license](LICENSE)

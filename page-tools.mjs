@@ -49,7 +49,8 @@ async function sectionTool(session, operation, args) {
   const page = await read(session, historical ? args.revision : '');
   const base = page.current || 'new';
   const conflict = () => Error('Revision changed. Use get_section and reconcile before updating.');
-  if (writing && (base === 'new' || typeof args.base !== 'string' || !args.base.startsWith(base + ':'))) throw conflict();
+  if (writing && base === 'new') throw Error('No Page yet. Use read_page, then create it with update_page.');
+  if (writing && (typeof args.base !== 'string' || !args.base.startsWith(base + ':'))) throw conflict();
   const headings = sections(page.text);
   const receipt = historical ? { revision: page.revision, isCurrent: page.revision === page.current } : { base };
   if (operation === 'list_sections') return { ...receipt, sections: headings.map(metadata) };

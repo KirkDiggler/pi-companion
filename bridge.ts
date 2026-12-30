@@ -367,9 +367,7 @@ export default function (pi: ExtensionAPI) {
     }
     if (!dispatchEnabled)
       prompt.selectedTools = prompt.selectedTools.filter((name) => !dispatchTools.has(name));
-    // Pi's active runtime loadout may reflect a previous disconnected turn,
-    // which intentionally hid these tools. The incoming prompt selection is
-    // rebuilt from the user's configured tools, including explicit removals.
+    // Use the incoming tool selection for this turn, including explicit removals.
     const permitted = prompt.selectedTools.filter((name) => names.has(name));
     if (permitted.includes('public_activity_heading'))
       prompt.sections.companion_activity = `Optionally, for visible activity, call public_activity_heading before related action calls in the same tool-call batch. Choose exactly one of: ${activityHeadings.join('; ')}. Never use paths, arguments, results or private reasoning. Unapproved headings display as Activity. Do not call it on its own.`;

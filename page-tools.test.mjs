@@ -85,6 +85,15 @@ test('maps round trip as structured data and produce selectable, revision-pinned
   await assert.rejects(artifactTool(b, 'update_shape_map', { ...graph, base: manual }), /custom/i);
 });
 
+test('updating a section without a Page directs creation through the whole-Page tools', async (t) => {
+  setup(t);
+  await assert.rejects(
+    artifactTool(a, 'update_section', { name: 'Current', base: 'new', markdown: 'body', summary: 'edit' }),
+    (error) => /read_page/.test(error.message) && /update_page/.test(error.message) && !/get_section/.test(error.message),
+  );
+  assert.equal((await artifactTool(a, 'read_page')).base, 'new');
+});
+
 test('section tools isolate bodies, preserve bytes, and guard against stale or ambiguous writes', async (t) => {
   setup(t);
   const markdown = 'Intro secret\r\n\r\n# Current\r\nold\r\n\r\n## Detail\r\ninside\r\n# Evidence\r\nprivate\r\n```md\r\n# Not a heading\r\n```\r\n# Current\r\nother\r\n';
@@ -110,7 +119,7 @@ test('section tools isolate bodies, preserve bytes, and guard against stale or a
   assert(!Object.hasOwn(old, 'base'));
   assert(!JSON.stringify(old).includes('Intro secret'));
   await assert.rejects(artifactTool(b, 'get_section', { index: 0, revision: first.base }), /Unknown revision/);
-  await assert.rejects(artifactTool(b, 'update_section', { index: 0, base: updated.base, markdown: 'bad', summary: 'bad' }), /get_section/);
+  await assert.rejects(artifactTool(b, 'update_section', { index: 0, base: updated.base, markdown: 'bad', summary: 'bad' }), /read_page.*update_page/);
   const evidence = await artifactTool(a, 'get_section', { name: 'Evidence' });
   assert.equal(evidence.index, 1); // offsets shifted after removing the nested heading
   const unchanged = await artifactTool(a, 'update_section', { index: evidence.index, base: evidence.base, markdown: evidence.markdown, summary: 'same' });

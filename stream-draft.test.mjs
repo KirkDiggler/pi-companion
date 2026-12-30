@@ -140,6 +140,28 @@ test('consecutive draft rendering stays inside a chunk and preserves boundaries'
   assert.equal(await page.locator('#grant').evaluate((element) => element.hidden), false);
   assert.match(await page.locator('#draft').textContent(), /after interruption/);
 
+  // Each pair differs in exactly one state field, not in draft text. Keeping
+  // these separate makes every equality guard independently observable.
+  const boundaryPairs = [
+    ['running', draft('running boundary'), { ...draft('running boundary'), running: false }],
+    ['latest', draft('latest boundary'), { ...draft('latest boundary'), activity: { active: [], latest: 'Tool finished' } }],
+    ['active length', draft('length boundary', false, ['Tool 1']), draft('length boundary', false, ['Tool 1', 'Tool 2'])],
+    ['active label', draft('label boundary', false, ['Tool 1']), draft('label boundary', false, ['Tool 2'])],
+  ];
+  for (const [field, first, second] of boundaryPairs) {
+    await page.evaluate(([id, events]) => {
+      const scroll = document.querySelector('#chatScroll');
+      scroll.scrollTop = scroll.scrollHeight;
+      fixture.reset();
+      fixture.send(id, events);
+    }, [ids[0], [first, second]]);
+    await page.waitForFunction(() => fixture.trace.length === 2);
+    const boundary = await page.evaluate(() => ({ trace: fixture.trace, renders: fixture.renders }));
+    assert.deepEqual(boundary.trace.map((entry) => entry.data), [first, second], `${field}: both records handled in order`);
+    assert.equal(boundary.renders.length, 2, `${field}: both drafts must render`);
+    assert.ok(boundary.renders.every((render) => render.includes(first.draft.text)), `${field}: both renders contain the draft`);
+  }
+
   // Unknown activity shapes and non-finite JSON numbers fail closed, even when
   // JSON.stringify would equate their values (Infinity and null).
   const strange = '{"running":true,"waiting":false,"activity":{"active":[],"future":1e999},"draft":{"role":"assistant","text":"odd one"}}\n' +

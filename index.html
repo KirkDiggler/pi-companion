@@ -153,6 +153,13 @@
       #activityDetails p { margin: 4px 0; }
       #activityDetails ul { margin: 4px 0; padding-left: 24px; }
       #activityDetails li { margin: 3px 0; }
+      .activity-group { padding: 8px 4px 3px; }
+      .activity-group + .activity-group { border-top: 1px solid var(--edge); }
+      .activity-group-head { font-weight: 700; color: #e1eeef; }
+      .activity-focus { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #95b7b8; }
+      .activity-actions { margin: 4px 0; }
+      .activity-action { padding: 2px 0; color: #d0e2e2; }
+      .activity-action.failed { color: #ffd1a8; }
       article {
         margin: 20px 0;
       }
@@ -704,8 +711,8 @@
       <footer>
         <div id="activityAnnouncement" role="status" aria-live="polite" aria-atomic="true"></div>
         <section id="workActivity" aria-label="Session activity" hidden>
-          <button id="activityToggle" type="button" aria-expanded="false" aria-controls="activityDetails"><span><span class="visually-hidden">Session activity · </span><span id="activitySummary"></span></span><span class="activity-arrow" aria-hidden="true"></span></button>
-          <div id="activityDetails" hidden></div>
+          <button id="activityToggle" type="button" aria-expanded="true" aria-controls="activityDetails"><span><span class="visually-hidden">Session activity · </span><span id="activitySummary"></span></span><span class="activity-arrow" aria-hidden="true"></span></button>
+          <div id="activityDetails"></div>
         </section>
         <div id="rollingNotice" class="row" role="status" hidden>Following latest · earlier messages moved out of view; use Load earlier messages to return.</div>
         <div id="historyChange" class="row" hidden>

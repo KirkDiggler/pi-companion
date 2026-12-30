@@ -13,6 +13,8 @@ Pi Companion is a single-user extension for trusted devices, not a multi-user se
 
 Pi owns its local transcripts. Companion stores Pages and maps in local Git history, plus image copies and optional public passkey records under `~/.pi/companion`. Old revisions can contain information removed from the current Page. Forks may retain independent copies. Removing the extension does not erase this data. A paired tab can retain data already displayed even after revocation. Messages and submitted photos may go to the model provider configured in Pi. Verify visuals and attachments before sharing. Do not post live session data in public reports.
 
+Activity headings and action types are fixed public labels, not model-provided text. Optional local `~/.config/pi-companion/activity.json` labels are shared with every paired browser for exact configured read/edit/write paths. Choose labels that do not reveal secrets; even a valid label can disclose sensitive context. No targets are shared by default. Matching is lexical, not a symlink or file-identity check, and malformed configuration is ignored. Activity is bounded and incomplete, and a disconnected view is last known; it is not a security log. The activity channel does not send tool paths, arguments, commands or results, but this does not sanitize chat, shared Pages, Maps or images.
+
 ## Reporting a concern
 
 [Report a vulnerability privately](https://github.com/KirkDiggler/pi-companion/security/advisories/new). Do not include credentials or user data. Include the affected version, platform and the observed impact privately. This project has not undergone an independent security audit.

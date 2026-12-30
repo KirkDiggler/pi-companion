@@ -16,8 +16,11 @@ mkdirSync('.superpowers', { recursive: true });
 const root = mkdtempSync('/tmp/companion-walk-');
 process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
+mkdirSync(root + '/.config/pi-companion', { recursive: true });
+writeFileSync(root + '/.config/pi-companion/activity.json', JSON.stringify({ targets: [{ path: root + '/public-source', label: 'README.md' }] }));
 const starts = [];
 const pagePrompts = [];
+const headingAvailability = [];
 let imageReceipt, firstQuestionId, firstRevision;
 const secondQuestion = 'Can I share a <draft> preview?',
   mapAnswer = 'The reader opens the published copy.\nEdits to <draft> stay separate.',
@@ -277,6 +280,21 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  if (text === 'private-0' || text === 'Only one guard joins the game') {
+    headingAvailability.push({ text, tool: !!data.tools?.some(t => t.function.name === 'public_activity_heading'), guidance: JSON.stringify(data.messages.filter(m => m.role === 'system')).includes('companion_activity') });
+  }
+  if (text === 'Check disabled heading' || text === 'Check enabled heading') {
+    headingAvailability.push({ text, tool: !!data.tools?.some(t => t.function.name === 'public_activity_heading'), guidance: JSON.stringify(data.messages.filter(m => m.role === 'system')).includes('companion_activity') });
+    return say('Heading selection checked.');
+  }
+  if (text === 'Exercise grouped activity') {
+    push({ role: 'assistant', tool_calls: [
+      { index: 0, id: 'group_heading', type: 'function', function: { name: 'public_activity_heading', arguments: JSON.stringify({ heading: 'Reviewing documentation' }) } },
+      { index: 1, id: 'group_read', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: root + '/public-source' }) } },
+    ] });
+    push({}, 'tool_calls'); res.end('data: [DONE]\n\n'); return;
+  }
+  if (data.messages.at(-1).tool_call_id === 'group_read') return say('Grouped activity finished.');
   if (text === 'Exercise activity failure' || text === 'Exercise activity unchanged' ||
       text === 'Exercise activity unknown' || data.messages.at(-1).tool_call_id === 'activity_read_unknown' ||
       data.messages.at(-1).tool_call_id === 'activity_read' ||
@@ -505,7 +523,7 @@ async function terminal(i) {
   );
   writeFileSync(
     dir + '/probe.ts',
-    `export default function(pi){pi.registerCommand('probe',{description:'probe',handler:async(_,ctx)=>ctx.ui.notify('SESSION='+ctx.sessionManager.getSessionId(),'info')});pi.registerCommand('waitprobe',{description:'test',handler:async(_,ctx)=>{await ctx.ui.confirm('Wait here','Continue?')}})}`,
+    `import { Type } from 'typebox'; export default function(pi){let saved;pi.registerCommand('disableheading',{description:'test',handler:async()=>{saved=pi.getActiveTools();pi.setActiveTools(saved.filter(n=>n!=='public_activity_heading'))}});pi.registerCommand('enableheading',{description:'test',handler:async()=>pi.setActiveTools(saved)});pi.registerTool({name:'read',label:'Read',description:'Read a file',parameters:Type.Object({path:Type.String()}),async execute(){return {content:[{type:'text',text:'private result'}],details:{}}}});pi.registerCommand('probe',{description:'probe',handler:async(_,ctx)=>ctx.ui.notify('SESSION='+ctx.sessionManager.getSessionId(),'info')});pi.registerCommand('waitprobe',{description:'test',handler:async(_,ctx)=>{await ctx.ui.confirm('Wait here','Continue?')}})}`,
   );
   const child = spawn(
     'script',
@@ -1687,6 +1705,7 @@ try {
   assert(!/shared standing|Why does this|published copy/.test(await p.locator('main').innerText()));
   await p.click('#sessions');
   await card('Rules').click();
+  if (await p.getAttribute('#activityToggle', 'aria-expanded') === 'true') await p.click('#activityToggle');
   await p.locator('.pointRef').last().click();
   await p
     .getByText('Keep the shared standing.', { exact: true })
@@ -1845,6 +1864,10 @@ try {
     guided: false, goals: false, mapGuidance: false, explicitReply: false, contextOnly: false, tools: [],
   };
   assert.deepEqual(pagePrompts[0], { text: 'private-0', ...disconnected });
+  assert.deepEqual(headingAvailability.filter(x => x.text === 'private-0' || x.text === 'Only one guard joins the game'), [
+    {text:'private-0', tool:false, guidance:false},
+    {text:'Only one guard joins the game', tool:true, guidance:true},
+  ]);
   assert.equal(pagePrompts[1].guided, true);
   assert(pagePrompts[1].explicitReply, 'Shared guidance must explain how to attach a reply by ID');
   assert(pagePrompts[1].contextOnly, 'Shared guidance must distinguish a historical link from approval');
@@ -1881,13 +1904,38 @@ try {
     'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
   await p.click('#backChat');
-  await p.locator('#workActivity').getByText('Latest observed · Map updated', { exact: true }).waitFor();
+  await p.locator('#activitySummary').getByText('Latest observed · Map updated', { exact: true }).waitFor();
+  await a.type('Exercise grouped activity');
+  await p.locator('#workActivity').getByText(/Reviewing documentation/).first().waitFor();
+  await p.locator('#activityDetails .activity-action').getByText('Read README.md', { exact: true }).waitFor();
+  await a.expect(/Grouped activity finished/);
+  assert.equal((await p.locator('#workActivity').innerText()).split('Reviewing documentation').length - 1, 1);
+  assert.doesNotMatch(await p.locator('#workActivity').innerText(), /private result|public-source/);
+  console.log('PASS real grouped heading, configured safe target and private result isolation');
+  const toolFree = blocked('activity');
+  await a.type('Follow activity stream tool-free');
+  const [releaseToolFree] = await toolFree;
+  await p.locator('#activitySummary').getByText('Pi is working', { exact: true }).waitFor();
+  await p.locator('#activityDetails').getByText('Previous · Reviewing documentation', { exact: true }).waitFor();
+  await p.locator('#activityDetails .activity-action').getByText('Read README.md', { exact: true }).waitFor();
+  releaseToolFree(); await p.locator('main article.assistant').getByText('Follow activity stream tool-free complete.', { exact: false }).waitFor();
+  assert(!/Reviewing documentation/.test(await p.locator('#activitySummary').innerText()));
+  console.log('PASS tool-free next turn clears focus without erasing previous rows');
+  await a.type('/disableheading'); await a.type('Check disabled heading');
+  await p.getByText('Heading selection checked.', { exact: true }).first().waitFor();
+  await a.type('/enableheading'); await a.type('Check enabled heading');
+  await p.getByText('Heading selection checked.', { exact: true }).last().waitFor();
+  assert.deepEqual(headingAvailability.slice(-2), [
+    {text:'Check disabled heading', tool:false, guidance:false},
+    {text:'Check enabled heading', tool:true, guidance:true},
+  ]);
+  console.log('PASS explicit Pi tool selection controls heading tool and guidance');
   await a.type('Exercise activity failure');
-  await p.locator('#activitySummary').getByText('Page update failed').waitFor();
+  await p.locator('#activitySummary').getByText(/Page update failed/).waitFor();
   assert(!/private fixture/.test(await p.locator('#workActivity').textContent()));
   await a.expect(/Activity fixture finished/);
   await a.type('Exercise activity unchanged');
-  await p.locator('#activitySummary').getByText('Page unchanged').waitFor();
+  await p.locator('#activitySummary').getByText(/Page unchanged/).waitFor();
   await a.expect(/Activity fixture finished/);
   // Observe the real roster stream throughout a tool call: only changes to card state
   // should broadcast, while the session stream continues to show activity.
@@ -1913,15 +1961,13 @@ try {
   });
   await p.waitForFunction(() => window.rosterEvents.length > 0);
   await a.type('Exercise activity unknown');
-  await p.locator('#activitySummary').getByText(/1 activity in progress/).waitFor();
-  await p.click('#activityToggle');
-  await p.locator('#activityDetails').getByText(/Working · Page update [0-9]+/).waitFor();
+  await p.locator('#activityDetails').getByText('Updating the Page', { exact: true }).waitFor();
   await p.evaluate(() => {
     connected = false;
     paintActivity();
   });
   await p.locator('#workActivity').getByText('Connection lost · activity unavailable', { exact: true }).waitFor();
-  await p.locator('#activityDetails').getByText('Last known · Page unchanged', { exact: true }).waitFor();
+  await p.locator('#activityDetails').getByText('Page unchanged', { exact: true }).first().waitFor();
   await p.locator('#activityDetails').getByText('Last known recent activity', { exact: true }).waitFor();
   await p.evaluate(() => { connected = true; paintActivity(); });
   await p.locator('#activityDetails').getByText('Page update outcome unknown', { exact: true }).first().waitFor({ timeout: 9000 });
@@ -1950,7 +1996,9 @@ try {
   await p.locator('#activityToggle').press('Enter');
   assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'true');
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert(await p.locator('#activityDetails li').first().evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'expanded recent activity is visible above the composer');
+  assert(await p.locator('#activityDetails .activity-action').first().evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'newest action is visible above the composer');
+  await p.locator('#activityDetails li').first().scrollIntoViewIfNeeded();
+  assert(await p.locator('#activityDetails li').first().isVisible(), 'recent history remains reachable');
   await p.screenshot({ path: '.superpowers/activity-expanded-320.png' });
   // Replay untrusted state, then restore the real session snapshot; only fixed labels may render.
   await p.click('#activityToggle');
@@ -1965,8 +2013,8 @@ try {
   assert.equal(await p.locator('#activityDetails').isVisible(), true);
   await p.click('#sessions');
   await card('Rules').click();
-  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'false');
-  assert.equal(await p.locator('#activityDetails').evaluate((el) => el.hidden), true);
+  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'true');
+  assert.equal(await p.locator('#activityDetails').evaluate((el) => el.hidden), false);
   assert(!/Page update outcome unknown/.test(await p.locator('#workActivity').textContent()), 'other session does not inherit activity');
   await p.click('#sessions');
   await card('Castle').click();

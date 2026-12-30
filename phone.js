@@ -135,56 +135,87 @@ const resultLabels = new Set([
   'Map updated', 'Map unchanged', 'Map update failed', 'Map update outcome unknown',
 ]);
 const recentLabels = new Set([...resultLabels, 'Tool finished', 'Tool outcome unknown']);
+const publicHeadings = new Set(['Activity', 'Reviewing documentation', 'Checking configuration', 'Comparing options', 'Investigating a problem', 'Editing files', 'Running tests', 'Verifying changes']);
+const publicActions = new Map([
+  ['Reading a file', ['Reading a file', 'Read a file', 'Could not read a file', 'Reading a file · outcome unknown']],
+  ['Editing a file', ['Editing a file', 'Edited a file', 'Could not edit a file', 'Editing a file · outcome unknown']],
+  ['Writing a file', ['Writing a file', 'Wrote a file', 'Could not write a file', 'Writing a file · outcome unknown']],
+  ['Running a command', ['Running a command', 'Ran a command', 'Command failed', 'Command outcome unknown']],
+  ['Tool', ['Using a tool', 'Tool finished', 'Tool failed', 'Tool outcome unknown']],
+  ['Page update', ['Updating the Page', 'Updated the Page', 'Page unchanged', 'Could not update the Page', 'Page update outcome unknown']],
+  ['Map update', ['Updating the Map', 'Updated the Map', 'Map unchanged', 'Could not update the Map', 'Map update outcome unknown']],
+]);
+const safeTarget = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(value) && !value.endsWith(' ');
+function activityRow(item) {
+  const rows = publicActions.get(item.label);
+  if (item.label === 'Page update' || item.label === 'Map update') {
+    if (item.status === 'in progress') return rows[0];
+    return rows[item.receipt === 'updated' ? 1 : item.receipt === 'unchanged' ? 2 : item.receipt === 'failed' ? 3 : 4];
+  }
+  const text = rows[item.status === 'in progress' ? 0 : item.status === 'finished' ? 1 : item.status === 'failed' ? 2 : 3];
+  return item.target && ['Reading a file', 'Editing a file', 'Writing a file'].includes(item.label) ? text.replace('a file', item.target) : text;
+}
+const publicStatuses = new Set(['in progress', 'finished', 'failed', 'not completed']);
+const publicReceipts = new Set(['updated', 'unchanged', 'failed', 'unknown']);
+let workRunning;
 function paintActivity() {
   const box = $('#workActivity');
-  const activeWork = Array.isArray(workActivity?.active)
-    ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
-  const recent = Array.isArray(workActivity?.recent)
-    ? workActivity.recent.filter((label) => recentLabels.has(label)).slice(0, 20) : [];
-  const latest = resultLabels.has(workActivity?.latest) ? workActivity.latest : '';
   const online = connected && loaded;
+  const groups = Array.isArray(workActivity?.groups) ? workActivity.groups.slice(0, 8).flatMap((group) => {
+    if (!group || !Array.isArray(group.items)) return [];
+    const items = group.items.slice(0, 20).filter((item) => item && publicActions.has(item.label) && publicStatuses.has(item.status)).map((item) => ({ label: item.label, status: item.status, receipt: publicReceipts.has(item.receipt) ? item.receipt : 'unknown', target: safeTarget(item.target) ? item.target : undefined }));
+    return items.length ? [{ heading: publicHeadings.has(group.heading) ? group.heading : 'Activity', items }] : [];
+  }) : [];
+  const latest = resultLabels.has(workActivity?.latest) ? workActivity.latest : '';
+  const recent = Array.isArray(workActivity?.recent) ? workActivity.recent.filter((label) => recentLabels.has(label)).slice(0, 20) : [];
+  const activeWork = Array.isArray(workActivity?.active) ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
+  const running = typeof workRunning === 'boolean' ? workRunning : !!selected()?.running;
+  const focus = typeof workActivity?.focus === 'boolean' ? workActivity.focus : groups.length > 0;
+  const warning = latest.endsWith(' update outcome unknown') ? latest : '';
   let summary = '';
   if (!online && active && workActivity) summary = 'Connection lost · activity unavailable';
-  else if (online && activeWork.length) summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
-  else if (online && selected()?.running) summary = 'Pi is working';
+  else if (online && running && groups.length && focus) summary = groups[0].heading;
+  else if (online && running && activeWork.length) summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
+  else if (online && running) summary = 'Pi is working';
+  else if (online && typeof workActivity?.focus !== 'boolean' && activeWork.length) summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
   else if (online && latest) summary = 'Latest observed · ' + latest;
+  else if (online && groups.length) summary = 'Recent activity';
   else if (online && recent.length) summary = 'Latest observed · ' + recent[0];
+  if (online && running && warning) summary += ' · ' + warning;
   const summaryNode = $('#activitySummary');
-  if (summaryNode.textContent !== summary) {
-    summaryNode.textContent = summary;
-    $('#activityAnnouncement').textContent = summary;
-  }
+  if (summaryNode.textContent !== summary) { summaryNode.textContent = summary; $('#activityAnnouncement').textContent = summary; }
   box.hidden = !summary;
-  const lines = [];
-  if (!online && latest) lines.push('Last known · ' + latest);
-  if (online && activeWork.length) lines.push('Working · ' + activeWork.slice(0, 20).join(' · ') + (activeWork.length > 20 ? ' · more in progress' : ''));
-  if (online && latest && !recent.includes(latest)) lines.push('Latest observed · ' + latest);
   const details = $('#activityDetails');
-  // Do not rewrite the expanded list on unrelated streamed updates.
-  const signature = JSON.stringify([online, lines, recent]);
+  const signature = JSON.stringify([online, running, focus, groups, latest, recent, activeWork]);
   if (details.dataset.signature === signature) return;
   details.dataset.signature = signature;
-  const nodes = lines.map((text) => {
-    const p = document.createElement('p');
-    p.textContent = text;
-    return p;
-  });
-  if (recent.length) {
-    const heading = document.createElement('p');
-    heading.textContent = online ? 'Recent activity' : 'Last known recent activity';
-    const list = document.createElement('ul');
-    for (const text of recent) {
-      const item = document.createElement('li');
-      item.textContent = text;
-      list.append(item);
+  const nodes = [];
+  if (!online) { const p = document.createElement('p'); p.textContent = 'Last known activity; status may be out of date.'; nodes.push(p); }
+  for (const [index, group] of groups.entries()) {
+    const section = document.createElement('div'); section.className = 'activity-group';
+    if (index !== 0 || !online || !running || !focus) {
+      const title = document.createElement('div'); title.className = 'activity-group-head'; title.textContent = (index === 0 && online && (!running || !focus) ? 'Previous · ' : '') + group.heading; section.append(title);
+    } else if (groups.length > 1) {
+      const focus = document.createElement('div'); focus.className = 'activity-focus'; focus.textContent = 'Newest focus'; section.append(focus);
     }
-    nodes.push(heading, list);
+    const actions = document.createElement('div'); actions.className = 'activity-actions';
+    for (const item of group.items) { const row = document.createElement('div'); row.className = 'activity-action' + (item.status === 'failed' ? ' failed' : ''); row.textContent = activityRow(item); actions.append(row); }
+    section.append(actions); nodes.push(section);
   }
-  if (!nodes.length) {
-    const p = document.createElement('p');
-    p.textContent = 'No recent outcomes observed.';
-    nodes.push(p);
+  if (online && !groups.length && activeWork.length) { const p = document.createElement('p'); p.textContent = 'Working · ' + activeWork.slice(0, 20).join(' · '); nodes.push(p); }
+  const represented = new Set(groups.flatMap(group => group.items.flatMap(item => {
+    if (item.label !== 'Page update' && item.label !== 'Map update') return [];
+    if (item.status === 'in progress') return [];
+    const subject = item.label === 'Page update' ? 'Page' : 'Map';
+    return [item.receipt === 'updated' ? `${subject} updated` : item.receipt === 'unchanged' ? `${subject} unchanged` : item.receipt === 'failed' ? `${subject} update failed` : `${subject} update outcome unknown`];
+  })));
+  if (latest && !represented.has(latest)) { const p = document.createElement('p'); p.textContent = (online ? 'Latest observed · ' : 'Last known · ') + latest; nodes.push(p); }
+  const visibleRecent = groups.length ? recent.filter((text) => text !== 'Tool finished' && !represented.has(text)) : recent;
+  if (visibleRecent.length) {
+    const heading = document.createElement('p'); heading.textContent = online ? 'Recent activity' : 'Last known recent activity';
+    const list = document.createElement('ul'); for (const text of visibleRecent) { const li = document.createElement('li'); li.textContent = text; list.append(li); } nodes.push(heading, list);
   }
+  if (!nodes.length) { const p = document.createElement('p'); p.textContent = 'No recent outcomes observed.'; nodes.push(p); }
   details.replaceChildren(...nodes);
 }
 $('#activityToggle').onclick = () => {
@@ -587,7 +618,9 @@ function textDraftState(data) {
     Object.keys(data).every((key) => ['running', 'waiting', 'activity', 'draft'].includes(key)) &&
     typeof data.running === 'boolean' && typeof data.waiting === 'boolean' &&
     data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity) &&
-    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest' || key === 'recent') &&
+    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest' || key === 'recent' || key === 'groups' || key === 'focus') &&
+    (!Object.prototype.hasOwnProperty.call(data.activity, 'focus') || typeof data.activity.focus === 'boolean') &&
+    (!Object.prototype.hasOwnProperty.call(data.activity, 'groups') || (Array.isArray(data.activity.groups) && data.activity.groups.every((group) => group && typeof group === 'object' && typeof group.heading === 'string' && Array.isArray(group.items) && group.items.every((item) => item && typeof item.label === 'string' && typeof item.status === 'string')))) &&
     Array.isArray(data.activity.active) && data.activity.active.every((label) => typeof label === 'string') &&
     (!Object.prototype.hasOwnProperty.call(data.activity, 'latest') || data.activity.latest === null || typeof data.activity.latest === 'string') &&
     (!Object.prototype.hasOwnProperty.call(data.activity, 'recent') || (Array.isArray(data.activity.recent) &&
@@ -641,6 +674,7 @@ function transcript(data, skipDraft = false) {
   chatControls(view);
   loaded = true;
   workActivity = data.activity;
+  if (typeof data.running === 'boolean') workRunning = data.running;
   waiting = data.waiting;
   controls();
   if (chatVisible()) {
@@ -694,6 +728,8 @@ async function stream(id, signal) {
               data.waiting === next.waiting &&
               Object.prototype.hasOwnProperty.call(data.activity, 'latest') === Object.prototype.hasOwnProperty.call(next.activity, 'latest') &&
               data.activity.latest === next.activity.latest &&
+              data.activity.focus === next.activity.focus &&
+              JSON.stringify(data.activity.groups) === JSON.stringify(next.activity.groups) &&
               data.activity.active.length === next.activity.active.length &&
               data.activity.active.every((label, index) => label === next.activity.active[index]) &&
               Object.prototype.hasOwnProperty.call(data.activity, 'recent') === Object.prototype.hasOwnProperty.call(next.activity, 'recent') &&
@@ -752,8 +788,9 @@ function navigate() {
     chatStream?.abort();
     loaded = waiting = false;
     workActivity = undefined;
-    $('#activityDetails').hidden = true;
-    $('#activityToggle').setAttribute('aria-expanded', 'false');
+    workRunning = undefined;
+    $('#activityDetails').hidden = false;
+    $('#activityToggle').setAttribute('aria-expanded', 'true');
     active = next;
     $('#draft').replaceChildren();
     if (active && !views.has(active)) views.set(active, { text: '', result: '' });

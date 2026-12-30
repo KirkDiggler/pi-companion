@@ -3,7 +3,8 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 import { joinHub, listenLines, write } from './local.mjs';
 import { lineage } from './lineage.mjs';
 import { linkTool, mapLine, questionType, replyTool, resolveExchange, resolveQuestion } from './map-chat.mjs';
-import { activity } from './activity.mjs';
+import { activity, activityHeadings } from './activity.mjs';
+import { loadActivityTargets } from './activity-targets.mjs';
 import { readFileSync } from 'node:fs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';
@@ -61,7 +62,7 @@ export default function (pi: ExtensionAPI) {
   let running = false,
     waiting = false,
     draft: Line | undefined;
-  const work = activity();
+  const work = activity({ resolveTarget: loadActivityTargets() });
   const state = () => {
     const activity = work.view();
     return { running, waiting, draft, activity };
@@ -136,6 +137,7 @@ export default function (pi: ExtensionAPI) {
       let append: Line | undefined;
       switch (event.type) {
         case 'agent_start':
+          work.turn();
           running = true;
           break;
         case 'agent_end':
@@ -150,7 +152,7 @@ export default function (pi: ExtensionAPI) {
           waiting = false;
           break;
         case 'tool_execution_start':
-          work.start(event.toolCallId, event.toolName);
+          work.start(event.toolCallId, event.toolName, event.args, ctx.cwd);
           break;
         case 'tool_execution_end':
           work.end(event.toolCallId, event.isError);
@@ -159,6 +161,7 @@ export default function (pi: ExtensionAPI) {
           draft = line(event.message, ctx.sessionManager.getSessionId());
           break;
         case 'message_end':
+          if (event.message?.role === 'assistant') work.batch();
           draft = undefined;
           append = line(event.message, ctx.sessionManager.getSessionId());
           break;
@@ -173,6 +176,18 @@ export default function (pi: ExtensionAPI) {
     socket === acknowledged &&
     !socket.destroyed &&
     enrolled?.session === ctx.sessionManager.getSessionId();
+  pi.registerTool({
+    name: 'public_activity_heading',
+    label: 'Public activity heading',
+    description: `Optionally declare a public activity focus before related actions in the same tool-call batch. Choose exactly one: ${activityHeadings.join('; ')}. Never use paths, arguments, results or private reasoning. Do not call alone.`,
+    parameters: Type.Object({ heading: Type.String({ maxLength: 64 }) }, { additionalProperties: false }),
+    async execute(id, params, _signal, _onUpdate, ctx) {
+      if (!shared(ctx)) return { content: [{ type: 'text', text: 'Companion is not connected.' }], details: {} };
+      work.heading(id, params.heading);
+      write(socket, { state: state() });
+      return { content: [{ type: 'text', text: activityHeadings.includes(params.heading) ? 'Heading set' : 'Generic activity' }], details: {} };
+    },
+  });
   const changes = {
     base: Type.String({
       description: 'Exact base returned by the corresponding read tool (new for an empty artifact).',
@@ -313,13 +328,13 @@ export default function (pi: ExtensionAPI) {
     });
   let dispatchEnabled = false;
   const dispatchTools = new Set(['add_gap', 'companion_report']);
-  const names = new Set([...artifacts.map((tool) => tool.name), ...dispatchTools]);
-  let permitted: string[] | undefined;
+  const names = new Set([...artifacts.map((tool) => tool.name), ...dispatchTools, 'public_activity_heading']);
   pi.on('before_agent_start', (event, ctx) => {
     manualCompaction = false;
     const prompt = event.systemPromptOptions;
-    permitted ??= prompt.selectedTools.filter((name) => names.has(name));
+    const permitted = pi.getActiveTools().filter((name) => names.has(name));
     delete prompt.sections.companion_map;
+    delete prompt.sections.companion_activity;
     if (!shared(ctx)) {
       prompt.selectedTools = prompt.selectedTools.filter((name) => !names.has(name));
       delete prompt.sections.companion_page;
@@ -330,6 +345,8 @@ export default function (pi: ExtensionAPI) {
     for (const name of permitted)
       if ((dispatchEnabled || !dispatchTools.has(name)) && !prompt.selectedTools.includes(name))
         prompt.selectedTools.push(name);
+    if (permitted.includes('public_activity_heading'))
+      prompt.sections.companion_activity = `Optionally, for visible activity, call public_activity_heading before related action calls in the same tool-call batch. Choose exactly one of: ${activityHeadings.join('; ')}. Never use paths, arguments, results or private reasoning. Unapproved headings display as Activity. Do not call it on its own.`;
     if (permitted.includes(replyTool) && permitted.includes(linkTool))
       prompt.sections.companion_map = `Answer a Map question with ${replyTool} and its exact questionId; ordinary chat does not attach. To carry a selected exchange to a revised drawing, use ${linkTool} with its questionId and replyId as historical context, not a new answer or approval. Inherited exchanges are read-only.`;
     if (!permitted.includes('update_page')) return;

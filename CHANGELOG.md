@@ -4,7 +4,7 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
-- Expand the session activity cue above the composer to see up to 20 recent safe outcomes, with active counts and explicit unknowns. The list is session-scoped and in memory only.
+- Group observed session actions under optional fixed public focus headings, with progress, failure and explicit Page/Map unknowns. Current focus clears between turns; recent outcomes remain in memory while sharing. File target labels are off by default and can be explicitly configured locally for exact read/edit/write paths. A disconnected view is last known, and activity is neither complete nor durable.
 - Adjust the desktop conversation/work split with a draggable, keyboard-accessible divider. Reset the split or keep the browser-local preference across sessions and reloads.
 - Reduce redundant rendering when multiple assistant draft updates arrive together, while preserving conversation events and scroll behavior.
 - Shared conversations initially render the newest 50 messages, with explicit earlier and newer pages. Live following rolls a window with a notice, retains the capacity of explicitly loaded pages, and removes only fully offscreen messages; an away reader's position is preserved. A clearly labeled jump replaces the displayed window only on request. Full history and map threads remain available; snapshots are not yet transfer-limited.

@@ -44,6 +44,51 @@ try {
   await page.goto('http://probe.invalid/', { waitUntil: 'load' });
   await page.evaluate(({ids, history}) => { synthetic.histories[ids[0]] = history; synthetic.histories[ids[1]] = Array.from({length:120}, (_, i) => ({role:i % 2 ? 'assistant' : 'user',text:(i % 2 ? 'Earlier reply ' : 'Other session ') + i})); location.hash = ids[0]; }, {ids, history});
   await page.waitForFunction(() => document.querySelectorAll('main article').length > 0);
+  const composer = page.locator('#composer textarea');
+  await page.evaluate(() => {
+    const originalFetch = window.fetch;
+    synthetic.restoreComposer = () => {
+      window.fetch = originalFetch;
+      delete synthetic.sent;
+      delete synthetic.restoreComposer;
+    };
+    synthetic.sent = [];
+    window.fetch = async (url, options) => {
+      if (!String(url).startsWith('/send/')) return originalFetch(url, options);
+      synthetic.sent.push(options.body);
+      return new Response('Submitted');
+    };
+  });
+  await composer.fill('line one');
+  await composer.press('Enter');
+  await composer.press('Shift+Enter');
+  await composer.pressSequentially('line two');
+  assert.equal(await composer.inputValue(), 'line one\n\nline two');
+  for (const guard of ['isComposing', 'repeat', 'altKey', 'shiftKey', 'metaKey'])
+    await composer.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, [guard]: true });
+  await composer.evaluate(el => {
+    const prevent = e => e.preventDefault();
+    el.addEventListener('keydown', prevent, { capture: true, once: true });
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(await page.evaluate(() => synthetic.sent), []);
+  assert.equal(await page.locator('#composer button').getAttribute('aria-keyshortcuts'), 'Control+Enter');
+  assert.equal(await page.locator('#composer button').getAttribute('title'), 'Ctrl+Enter');
+  await composer.press('Control+Enter');
+  assert.deepEqual(await page.evaluate(() => synthetic.sent), ['line one\n\nline two']);
+  await page.evaluate(() => { selected().running = true; controls(); });
+  await composer.fill('follow up');
+  assert.equal(await page.locator('#composer button').innerText(), 'Follow up');
+  await composer.press('Control+Enter');
+  await page.evaluate(() => { selected().running = false; controls(); });
+  await composer.fill('held');
+  await page.evaluate(() => { document.querySelector('#composer button').disabled = true; });
+  await composer.press('Control+Enter');
+  assert.equal(await composer.inputValue(), 'held');
+  assert.deepEqual(await page.evaluate(() => synthetic.sent), ['line one\n\nline two', 'follow up']);
+  await composer.fill('');
+  await page.evaluate(() => { synthetic.restoreComposer(); controls(); });
+  console.log('PASS Ctrl+Enter sends and follows up; newline, composition, repeat and disabled guards');
   // The control's accessible name includes its visible summary; outcomes have no ordinals.
   await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated', 'Tool finished'] } }));
   await page.getByRole('button', { name: 'Session activity · Latest observed · Page updated', exact: true }).waitFor();

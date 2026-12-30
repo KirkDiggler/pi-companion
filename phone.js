@@ -893,6 +893,12 @@ $('#composer textarea').onpaste = (e) => {
     attach(photo);
   }
 };
+$('#composer textarea').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey || e.isComposing || e.defaultPrevented) return;
+  e.preventDefault();
+  const submit = $('#composer button');
+  if (!e.repeat && !submit.disabled) submit.form.requestSubmit(submit);
+});
 $('#composer').onsubmit = async (e) => {
   e.preventDefault();
   const id = active,

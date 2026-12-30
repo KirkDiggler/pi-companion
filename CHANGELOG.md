@@ -4,6 +4,7 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Send or follow up from the message field with Ctrl+Enter; Enter and Shift+Enter still add new lines.
 - Group observed session actions under optional fixed public focus headings, with progress, failure and explicit Page/Map unknowns. Current focus clears between turns; recent outcomes remain in memory while sharing. File target labels are off by default and can be explicitly configured locally for exact read/edit/write paths. A disconnected view is last known, and activity is neither complete nor durable.
 - Adjust the desktop conversation/work split with a draggable, keyboard-accessible divider. Reset the split or keep the browser-local preference across sessions and reloads.
 - Reduce redundant rendering when multiple assistant draft updates arrive together, while preserving conversation events and scroll behavior.

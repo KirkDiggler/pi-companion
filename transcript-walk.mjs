@@ -44,6 +44,17 @@ try {
   await page.goto('http://probe.invalid/', { waitUntil: 'load' });
   await page.evaluate(({ids, history}) => { synthetic.histories[ids[0]] = history; synthetic.histories[ids[1]] = Array.from({length:120}, (_, i) => ({role:i % 2 ? 'assistant' : 'user',text:(i % 2 ? 'Earlier reply ' : 'Other session ') + i})); location.hash = ids[0]; }, {ids, history});
   await page.waitForFunction(() => document.querySelectorAll('main article').length > 0);
+  // The control's accessible name includes its visible summary; outcomes have no ordinals.
+  await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated', 'Tool finished'] } }));
+  await page.getByRole('button', { name: 'Session activity · Latest observed · Page updated', exact: true }).waitFor();
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.locator('#activityDetails ul li').count(), 2);
+  assert.equal(await page.locator('#activityDetails ol').count(), 0);
+  await page.evaluate(() => { connected = false; paintActivity(); });
+  assert.equal(await page.locator('#activityDetails').getByText('Last known · Page updated', { exact: true }).count(), 1);
+  assert.equal(await page.locator('#activityDetails').getByText('Last known recent activity', { exact: true }).count(), 1);
+  await page.evaluate(() => { connected = true; paintActivity(); });
+  await page.locator('#activityToggle').click();
   assert.equal(await page.locator('main article').count(), 50);
   assert.equal(await page.locator('main article').first().innerText().then(s => s.includes('Message 1950')), true);
   assert.equal(await page.evaluate(() => views.get(active).refs.some(ref => ref.body === 'Oldest map question')), true);
@@ -70,8 +81,15 @@ try {
   assert.equal(await page.locator('main article').count(), 102);
   assert.equal(await page.getByText('Concurrent append').count(), 1);
   assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  // A session change must reset both the disclosure state and the actual hidden property.
+  await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated'] } }));
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
   await page.evaluate(id => location.hash = id, ids[1]);
   await page.getByText('Earlier reply 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), true);
   assert.equal(await page.locator('main article').count(), 50);
   await page.setViewportSize({ width: 1280, height: 700 });
   await page.evaluate(() => { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; });
@@ -269,8 +287,15 @@ try {
   assert.equal(await page.locator('#draft').isHidden(), true, 'draft is not presented ahead of missing messages');
   assert.match(await page.locator('#newerCount').innerText(), /250 newer.*live response hidden/);
   await page.evaluate(() => { window.keptMain = document.querySelector('main'); synthetic.histories[active] = views.get(active).lines.slice(); });
+  // A session change must reset both the disclosure state and the actual hidden property.
+  await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated'] } }));
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
   await page.evaluate(id => location.hash = id, ids[1]);
   await page.getByText('Earlier reply 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), true);
   await page.evaluate(id => location.hash = id, ids[0]);
   await page.waitForFunction(() => active === '11111111-1111-4111-8111-111111111111' && loaded);
   assert.equal(await page.evaluate(() => document.querySelector('main') === window.keptMain), true, 'session restore reuses loaded nodes');
@@ -294,6 +319,69 @@ try {
   await fresh.close();
   assert.deepEqual(errors, []);
   console.log('PASS synthetic 2k transcript: bounded rendering, old map index, pagination anchor, append, replay, drafts and session isolation');
+  // A full window with an existing backlog must not roll when the reader returns to the bottom.
+  const backlog = await context.newPage();
+  await backlog.goto('http://probe.invalid/', {waitUntil:'load'});
+  await backlog.evaluate(id => { synthetic.histories[id] = Array.from({length:100}, (_, i) => ({role:'user',text:'Backlog baseline '+i})); location.hash = id; }, ids[0]);
+  await backlog.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+  await backlog.evaluate(() => {
+    chatBottom();
+    for (let i=0; i<50; i++) transcript({append:{role:'assistant',text:'Backlog fill '+i},waiting:false});
+    scrollTo(0, 200);
+    window.backlogFirst = document.querySelector('main article');
+    transcript({history:views.get(active).lines.concat(Array.from({length:10}, (_, i) => ({role:'assistant',text:'Backlog gap '+i}))),waiting:false});
+  });
+  assert.equal(await backlog.locator('main article').count(), 100);
+  assert.equal(await backlog.evaluate(() => document.querySelector('main article') === backlogFirst), true);
+  assert.match(await backlog.locator('#newerCount').innerText(), /10 newer/);
+  await backlog.evaluate(() => { chatBottom(); transcript({append:{role:'assistant',text:'Backlog final'},waiting:false}); });
+  assert.equal(await backlog.evaluate(() => document.querySelector('main article') === backlogFirst), true, 'existing backlog prevents rolling even at bottom');
+  assert.match(await backlog.locator('#newerCount').innerText(), /11 newer/);
+  // Observe the status region during real streamed drafts: unchanged text must not
+  // trigger mutations, but changes to the draft state and pending count must.
+  await backlog.evaluate(() => {
+    window.statusChanges = [];
+    window.statusObserver = new MutationObserver(() => statusChanges.push(document.querySelector('#newerCount').textContent));
+    statusObserver.observe(document.querySelector('#newerCount'), {childList:true, characterData:true, subtree:true});
+  });
+  await backlog.evaluate(id => synthetic.emit(id, {draft:{role:'assistant',text:'First streamed draft'},waiting:false}), ids[0]);
+  await backlog.waitForFunction(() => document.querySelector('#draft').textContent.includes('First streamed draft'));
+  assert.match(await backlog.locator('#newerCount').innerText(), /11 newer.*live response hidden/);
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 1, 'draft visibility change updates status');
+  await backlog.evaluate(id => synthetic.emit(id, {draft:{role:'assistant',text:'Second streamed draft'},waiting:false}), ids[0]);
+  await backlog.waitForFunction(() => document.querySelector('#draft').textContent.includes('Second streamed draft'));
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 1, 'unchanged status is not rewritten during streaming');
+  await backlog.evaluate(id => synthetic.emit(id, {append:{role:'assistant',text:'Next pending'},waiting:false}), ids[0]);
+  await backlog.waitForFunction(() => document.querySelector('#newerCount').textContent.includes('12 newer'));
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 2, 'changed pending count updates status');
+  await backlog.locator('#jumpLatest').evaluate(el => el.click());
+  assert.equal(await backlog.locator('#newerCount').textContent(), '');
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 3, 'catch-up clears status');
+  await backlog.close();
+  // Verify prepend correction independently of native anchoring in both layouts,
+  // while the earlier checks also cover coexistence with native anchoring.
+  for (const split of [false, true]) {
+    const prepend = await context.newPage();
+    if (split) await prepend.setViewportSize({width:1280,height:700});
+    await prepend.goto('http://probe.invalid/', {waitUntil:'load'});
+    await prepend.evaluate(id => {
+      document.documentElement.style.overflowAnchor = 'none';
+      chatScroll.style.overflowAnchor = 'none';
+      synthetic.histories[id] = Array.from({length:120}, (_, i) => ({role:'user',text:'Prepend baseline '+i}));
+      location.hash = id;
+    }, ids[0]);
+    await prepend.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+    await prepend.evaluate(split => {
+      if (split) { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; }
+      else scrollTo(0, 300);
+    }, split);
+    const top = await prepend.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
+    await prepend.locator('#loadEarlier').evaluate(el => el.click());
+    assert.equal(await prepend.locator('main article').count(), 100);
+    assert(Math.abs(await prepend.locator('main article').nth(50).evaluate(el => el.getBoundingClientRect().top) - top) < 3, `prepend correction without native anchoring (split=${split})`);
+    await prepend.close();
+  }
+  console.log('PASS explicit backlog, status mutations and prepend without native anchoring');
   // A live follower must keep seeing final messages, without unbounded DOM growth.
   const live = await context.newPage();
   await live.goto('http://probe.invalid/', {waitUntil:'load'});

@@ -282,6 +282,90 @@ function paintRoster() {
 const wideLayout = matchMedia('(min-width: 1100px)');
 const workarea = $('#workarea'), chatScroll = $('#chatScroll');
 let artifactOpen = false, workspacePosition = 0, chatPosition = 0;
+// Keep a preferred percentage, clamping only the rendered width as the viewport changes.
+const divider = $('#splitDivider'), splitKey = 'companion.splitWidth';
+// Keep in sync with the split grid in index.html.
+const SPLIT = { min: 360, divider: 12, fallback: .42 };
+let splitPreference = SPLIT.fallback;
+try {
+  const saved = localStorage.getItem(splitKey);
+  if (saved !== null && Number.isFinite(Number(saved)) && Number(saved) > 0 && Number(saved) < 1)
+    splitPreference = Number(saved);
+} catch {} // Storage may be unavailable in private or restricted browsers.
+function updateSplit() {
+  if (!splitView() || workarea.classList.contains('focus-workspace')) return;
+  const width = workarea.clientWidth, min = SPLIT.min, max = Math.max(min, width - SPLIT.divider - SPLIT.min);
+  const pixels = Math.max(min, Math.min(max, width * splitPreference));
+  const follow = chatAtBottom(), chat = chatScroll.scrollTop, workspace = $('#workspace');
+  const chatAnchor = follow ? null : captureReadingAnchor(chatScroll);
+  const workspaceAnchor = captureReadingAnchor(workspace), workspaceTop = workspace.scrollTop;
+  workarea.style.setProperty('--chat-width', pixels + 'px');
+  divider.setAttribute('aria-valuemin', String(min));
+  divider.setAttribute('aria-valuemax', String(max));
+  divider.setAttribute('aria-valuenow', String(Math.round(pixels)));
+  divider.setAttribute('aria-valuetext', Math.round(pixels / width * 100) + '% conversation');
+  resizeDraft();
+  if (follow) chatBottom();
+  else if (!restoreReadingAnchor(chatScroll, chatAnchor)) chatScroll.scrollTop = chat;
+  if (!restoreReadingAnchor(workspace, workspaceAnchor)) workspace.scrollTop = workspaceTop;
+}
+function setSplit(pixels) {
+  const width = workarea.clientWidth;
+  const clamped = Math.max(SPLIT.min, Math.min(width - SPLIT.divider - SPLIT.min, pixels));
+  const preference = clamped / width;
+  if (preference === splitPreference) return;
+  splitPreference = preference;
+  updateSplit();
+}
+function saveSplit() {
+  try { localStorage.setItem(splitKey, String(splitPreference)); } catch {}
+}
+new ResizeObserver(updateSplit).observe(workarea);
+divider.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  divider.focus();
+  divider.setPointerCapture(event.pointerId);
+  const startX = event.clientX, startWidth = $('#live').getBoundingClientRect().width;
+  let changed = false;
+  const move = (e) => {
+    if (e.pointerId !== event.pointerId) return;
+    const previous = splitPreference;
+    setSplit(startWidth + e.clientX - startX);
+    changed ||= splitPreference !== previous;
+  };
+  const end = (e) => {
+    if (e.pointerId !== event.pointerId) return;
+    divider.removeEventListener('pointermove', move);
+    divider.removeEventListener('pointerup', end);
+    divider.removeEventListener('pointercancel', end);
+    divider.removeEventListener('lostpointercapture', end);
+    if (changed) saveSplit();
+  };
+  divider.addEventListener('pointermove', move);
+  divider.addEventListener('pointerup', end);
+  divider.addEventListener('pointercancel', end);
+  divider.addEventListener('lostpointercapture', end);
+});
+divider.addEventListener('keydown', (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const width = workarea.clientWidth, current = $('#live').getBoundingClientRect().width;
+  let next;
+  if (event.key === 'ArrowLeft') next = current - width * .02;
+  else if (event.key === 'ArrowRight') next = current + width * .02;
+  else if (event.key === 'Home') next = SPLIT.min;
+  else if (event.key === 'End') next = width - SPLIT.divider - SPLIT.min;
+  else return;
+  event.preventDefault();
+  const previous = splitPreference;
+  setSplit(next);
+  if (splitPreference !== previous) saveSplit();
+});
+$('#resetSplit').onclick = () => {
+  splitPreference = SPLIT.fallback;
+  try { localStorage.removeItem(splitKey); } catch {}
+  updateSplit();
+};
 function splitView() { return artifactOpen && wideLayout.matches; }
 function chatVisible() {
   return !$('#live').hidden && !(splitView() && workarea.classList.contains('focus-workspace'));
@@ -300,6 +384,41 @@ function scrollChat(top) {
 }
 function chatBottom() {
   if (chatVisible()) scrollChat(splitView() ? chatScroll.scrollHeight : document.body.scrollHeight);
+}
+// Capture a visible text position, not just an article: a single response (or
+// workspace document) can be taller than the pane and rewrap internally.
+// Sampling stays bounded by the visible viewport, independent of history size.
+function captureReadingAnchor(pane) {
+  const bounds = pane.getBoundingClientRect();
+  const top = Math.max(0, bounds.top), bottom = Math.min(innerHeight, bounds.bottom);
+  const left = Math.max(0, bounds.left), right = Math.min(innerWidth, bounds.right);
+  for (let y = top + 2; y < bottom; y += 12) {
+    for (const fraction of [.1, .3, .5, .7, .9]) {
+      const x = left + (right - left) * fraction;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || !pane.contains(hit)) continue;
+      let range;
+      if (document.caretPositionFromPoint) {
+        const caret = document.caretPositionFromPoint(x, y);
+        if (caret) {
+          range = document.createRange();
+          range.setStart(caret.offsetNode, caret.offset);
+          range.collapse(true);
+        }
+      } else range = document.caretRangeFromPoint?.(x, y);
+      if (!range || range.startContainer.nodeType !== Node.TEXT_NODE || !pane.contains(range.startContainer)) continue;
+      const rect = range.getBoundingClientRect();
+      if (rect.height && y >= rect.top - 1 && y <= rect.bottom + 1)
+        return { range, top: rect.top };
+    }
+  }
+}
+function restoreReadingAnchor(pane, saved) {
+  if (!saved || !saved.range.startContainer.isConnected || !pane.contains(saved.range.startContainer)) return false;
+  const rect = saved.range.getBoundingClientRect();
+  if (!rect.height) return false;
+  pane.scrollTop += rect.top - saved.top;
+  return true;
 }
 // Hold the currently visible article when media above it settles. Read the
 // position after layout as well: native scroll anchoring may already compensate.
@@ -345,6 +464,7 @@ wideLayout.addEventListener('change', () => {
     window.scrollTo(0, workspacePosition);
   }
   updateFitLabel();
+  updateSplit();
 });
 $('#focusWorkspace').onclick = () => {
   if (chatVisible()) {
@@ -355,6 +475,7 @@ $('#focusWorkspace').onclick = () => {
   $('#focusWorkspace').setAttribute('aria-pressed', String(focused));
   $('#focusWorkspace').textContent = focused ? 'Show conversation' : 'Focus work';
   if (!focused) {
+    updateSplit();
     resizeDraft();
     chatScroll.scrollTop = views.get(active).position ?? chatPosition;
   }
@@ -656,6 +777,7 @@ function navigate() {
     $('#focusWorkspace').textContent = 'Focus work';
   }
   $('#live').hidden = !active || (artifactOpen && !wideLayout.matches);
+  updateSplit();
   showPage(active, section, revision, changed, panel, anchor);
   paintRoster();
   if (active && changed) {

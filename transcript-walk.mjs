@@ -657,7 +657,33 @@ try {
   assert.equal(await reader.locator('#commentQuote').textContent(), 'This exact sentence is the evidence.');
   assert.match(await reader.locator('#commentTarget').textContent(), /ccccccc.*Earlier revision/);
   await reader.fill('#commentBody', 'Why this evidence?');
-  await reader.locator('#closeComment').click();
+  // Chrome makes the Page inert while the modal is open. Close it without a
+  // pointer action, then select the Page before the asynchronous close event.
+  assert.equal(await reader.locator('#commentDialog').evaluate(el => el.open), true);
+  await reader.evaluate(async () => {
+    // paint itself also guards selection; observe the release attempt so this
+    // specifically tests releaseDeferredPage's selection guard.
+    const originalPaint = paint;
+    window.closePaints = 0;
+    paint = (...args) => { window.closePaints++; return originalPaint(...args); };
+    const closed = new Promise(resolve => commentDialog.addEventListener('close', () => {
+      window.closeSelection = getSelection().toString();
+      resolve();
+    }, {capture:true, once:true}));
+    commentDialog.close();
+    const p = [...document.querySelectorAll('#document p')].find(p => p.textContent === 'This exact sentence is the evidence.');
+    const range = document.createRange(); range.selectNodeContents(p);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+    await closed;
+    paint = originalPaint;
+  });
+  assert.equal(await reader.evaluate(() => closeSelection), 'This exact sentence is the evidence.', 'selection exists when close handler runs');
+  assert.equal(await reader.evaluate(() => closePaints), 0, 'close does not attempt to release while selected');
+  assert.equal(await reader.evaluate(() => getSelection().toString()), 'This exact sentence is the evidence.', 'selection remains after dialog closes');
+  assert.equal(await reader.getByText('Updated heading', {exact:true}).count(), 0, 'closing dialog alone does not release while selected');
+  assert.match(await reader.locator('#edition').textContent(), /New revision available/);
+  await reader.evaluate(() => getSelection().removeAllRanges());
+  await reader.getByText('Updated heading', {exact:true}).waitFor();
   await reader.evaluate(id => location.hash = id + '/page', ids[1]);
   await reader.getByText('Other session', {exact:true}).waitFor();
   await reader.locator('#commentPage').click();
@@ -706,12 +732,40 @@ try {
   assert.match(await reader.locator('#commentTarget').textContent(), /fffffff.*Earlier revision/);
   await reader.locator('#closeComment').click();
   await reader.getByText('Update during composer', {exact:true}).waitFor();
+  // Latest must also override a deferred update on the existing live-page hash.
+  await reader.evaluate(() => {
+    const heading = [...document.querySelectorAll('#document h1')].find(el => el.textContent === 'Update during composer');
+    const range = document.createRange(); range.selectNodeContents(heading);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  });
+  assert.equal(await reader.evaluate(() => getSelection().toString()), 'Update during composer');
+  await reader.evaluate(async id => {
+    const doc = synthetic.docs[id], revision = '2'.repeat(40);
+    synthetic.docs[id] = {...doc,revision,current:revision,revisions:[{id:revision,summary:'Latest'},...doc.revisions],text:'# Latest live update'};
+    await refresh('');
+  }, ids[0]);
+  assert.equal(await reader.evaluate(() => location.hash), '#' + ids[0] + '/page');
+  assert.match(await reader.locator('#edition').textContent(), /New revision available/);
+  assert.equal(await reader.getByText('Latest live update', {exact:true}).count(), 0);
+  // A DOM click avoids pointer focus clearing the selection before the handler.
+  await reader.locator('#latest').evaluate(el => {
+    el.addEventListener('click', () => {
+      window.latestClickState = {selection:getSelection().toString(), hash:location.hash, edition:document.querySelector('#edition').textContent};
+    }, {capture:true, once:true});
+    el.click();
+  });
+  assert.deepEqual(await reader.evaluate(() => latestClickState), {
+    selection:'Update during composer', hash:'#' + ids[0] + '/page', edition:'New revision available · viewing earlier version',
+  }, 'Latest handler receives a live selection on the same hash');
+  await reader.getByText('Latest live update', {exact:true}).waitFor();
+  assert.match(await reader.locator('#edition').textContent(), /Current/);
+  assert.equal(await reader.evaluate(() => getSelection().toString()), '');
   // An explicit historical navigation and Latest override any live-page deferral.
   await reader.evaluate(({id,oldRevision}) => location.hash = id + '/page/' + oldRevision, {id:ids[0],oldRevision});
   await reader.getByText('Evidence', {exact:true}).waitFor();
   assert.match(await reader.locator('#edition').textContent(), /Earlier version/);
   await reader.locator('#latest').click();
-  await reader.getByText('Update during composer', {exact:true}).waitFor();
+  await reader.getByText('Latest live update', {exact:true}).waitFor();
   await reader.locator('#commentPage').click();
   assert.equal(await reader.inputValue('#commentBody'), 'Draft while reading latest');
   assert.match(await reader.locator('#commentTarget').textContent(), /fffffff.*Earlier revision/);

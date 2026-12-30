@@ -105,6 +105,64 @@ test('consecutive draft rendering stays inside a chunk and preserves boundaries'
     return { page, errors };
   }
   const { page, errors } = await fixture();
+  // Live rows use only browser-allowlisted activity labels and explicit receipts.
+  const safeActivity = { active: [], latest: 'Page updated', recent: ['Tool finished', 'Tool failed', 'Tool outcome unknown', 'Page updated', 'Map update outcome unknown'], groups: [
+    { heading: 'Reviewing documentation', items: [
+      { label: 'Reading a file', target: 'README.md', status: 'in progress' },
+      { label: 'Reading a file', target: 'settings.txt', status: 'finished', path: '/private/secret' },
+      { label: 'Reading a file', target: 'README.md', status: 'failed' },
+      { label: 'Page update', status: 'finished', receipt: 'updated' },
+      { label: 'Map update', status: 'finished', receipt: 'unknown' },
+      { label: 'Page update', status: 'failed' },
+      { label: 'Reading a file', target: 'README.md', status: 'not completed' },
+      { label: 'Reading /private/secret', status: 'finished' },
+      { label: 'Editing a file', target: 'bad/private', status: 'finished' },
+    ] },
+    { heading: 'Running tests', items: [{label: 'Running a command', status: 'finished'}] },
+    { heading: '/private/secret', items: [{label: 'Writing a file', status: 'finished'}] },
+  ] };
+  await page.evaluate(([id, state]) => { fixture.reset(); fixture.send(id, [state]); }, [ids[0], { ...draft('safe'), activity: safeActivity }]);
+  await page.waitForFunction(() => fixture.trace.length === 1);
+  assert.deepEqual(await page.locator('#activityDetails .activity-action').allTextContents(), [
+    'Reading README.md', 'Read settings.txt', 'Could not read README.md', 'Updated the Page', 'Map update outcome unknown', 'Page update outcome unknown', 'Reading README.md · outcome unknown', 'Edited a file', 'Ran a command', 'Wrote a file'
+  ]);
+  const rejectedGroup = page.locator('#activityDetails .activity-group').nth(2);
+  assert.equal(await rejectedGroup.locator('.activity-group-head').innerText(), 'Activity');
+  assert.equal(await rejectedGroup.locator('.activity-action').innerText(), 'Wrote a file');
+  const panel = await page.locator('#workActivity').innerText();
+  assert.equal(panel.split('Reviewing documentation').length - 1, 1);
+  assert.match(panel, /Running tests/);
+  assert.doesNotMatch(panel, /private|secret/);
+  assert.doesNotMatch(await page.locator('#workActivity').evaluate((el) => el.outerHTML), /private|secret/);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), ['Tool failed', 'Tool outcome unknown']);
+  assert.doesNotMatch(panel, /Finished means|Tool finished/);
+  assert.doesNotMatch(panel, /Latest observed · Page updated/);
+  assert.equal((panel.match(/Updated the Page/g) || []).length, 1);
+  await page.evaluate(() => { connected = false; paintActivity(); });
+  assert.match(await page.locator('#workActivity').innerText(), /Connection lost · activity unavailable/);
+  assert.match(await page.locator('#workActivity').innerText(), /Last known activity; status may be out of date/);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), ['Tool failed', 'Tool outcome unknown']);
+  await page.evaluate(() => { connected = true; paintActivity(); });
+  await page.evaluate(([id, state]) => { fixture.reset(); fixture.send(id, [state]); }, [ids[0], { ...draft('fallback'), activity: {active: [], latest: null, recent: ['Tool finished']} }]);
+  await page.waitForFunction(() => fixture.trace.length === 1);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), ['Tool finished']);
+  await page.evaluate(() => { connected = false; paintActivity(); });
+  assert.match(await page.locator('#workActivity').innerText(), /Last known recent activity/);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), ['Tool finished']);
+  await page.evaluate(() => { connected = true; paintActivity(); });
+  await page.evaluate(() => fixture.reset());
+  // A tool-free turn must not present the prior focus as current or hide an unknown.
+  const old = { active: [], latest: 'Page update outcome unknown', recent: ['Page update outcome unknown'], focus: false,
+    groups: [{ heading: 'Running tests', items: [{ label: 'Page update', status: 'finished', receipt: 'unknown' }] }] };
+  await page.evaluate(([id, state]) => { fixture.reset(); fixture.send(id, [state]); }, [ids[0], { ...draft('new turn'), activity: old }]);
+  await page.waitForFunction(() => fixture.trace.length === 1);
+  assert.equal(await page.locator('#activitySummary').innerText(), 'Pi is working · Page update outcome unknown');
+  assert.match(await page.locator('#activityDetails').innerText(), /Previous · Running tests/);
+  assert.equal((await page.locator('#activityDetails').innerText()).split('Page update outcome unknown').length - 1, 1);
+  await page.evaluate(([id, state]) => { fixture.reset(); fixture.send(id, [state]); }, [ids[0], { ...draft('idle'), running: false, activity: old }]);
+  await page.waitForFunction(() => fixture.trace.length === 1);
+  assert.equal(await page.locator('#activitySummary').innerText(), 'Latest observed · Page update outcome unknown');
+  await page.evaluate(() => fixture.reset());
   // Use the actual bridge activity shape, including a nonempty recent list.
   const compatTracker = activity();
   compatTracker.start('compat', 'bash'); compatTracker.end('compat', false);
@@ -125,33 +183,38 @@ test('consecutive draft rendering stays inside a chunk and preserves boundaries'
   assert.match(result.draft, /three/);
 
   // Use snapshots produced by the actual activity tracker: generic successes
-  // change recent without changing active or latest. The expanded list must see
-  // every change, while identical activity can coalesce draft renders.
+  // change recent without changing active or latest. Group rows show every
+  // action while duplicate generic successes stay hidden.
   const tracker = activity();
   tracker.start('first', 'bash'); tracker.end('first', false);
   const firstActivity = tracker.view();
   tracker.start('second', 'bash'); tracker.end('second', false);
   const secondActivity = tracker.view();
-  assert.deepEqual(firstActivity, { active: [], latest: null, recent: ['Tool finished'] });
-  assert.deepEqual(secondActivity, { active: [], latest: null, recent: ['Tool finished', 'Tool finished'] });
+  assert.deepEqual(firstActivity, { active: [], latest: null, recent: ['Tool finished'], focus: true, groups: [{ heading: 'Activity', items: [{ label: 'Running a command', status: 'finished' }] }] });
+  assert.deepEqual(secondActivity, { active: [], latest: null, recent: ['Tool finished', 'Tool finished'], focus: true, groups: [{ heading: 'Activity', items: [{ label: 'Running a command', status: 'finished' }, { label: 'Running a command', status: 'finished' }] }] });
   const withActivity = (text, activity) => ({ ...draft(text), activity });
   await page.evaluate(([id, events]) => { fixture.reset(); fixture.send(id, events); },
     [ids[0], [withActivity('same one', firstActivity), withActivity('same two', firstActivity)]]);
   await page.waitForFunction(() => fixture.trace.length === 2);
   result = await page.evaluate(() => ({ trace: fixture.trace, renders: fixture.renders }));
   assert.equal(result.renders.length, 1, 'real activity.view snapshots with unchanged recent should coalesce');
-  assert.deepEqual(result.trace.map((x) => x.recent), [firstActivity.recent, firstActivity.recent]);
+  assert.deepEqual(result.trace.map((x) => x.data.activity.recent), [firstActivity.recent, firstActivity.recent]);
+  assert.deepEqual(result.trace.map((x) => x.recent), [[], []]);
   await page.locator('#activityToggle').click();
   await page.evaluate(([id, events]) => { fixture.reset(); fixture.send(id, events); },
     [ids[0], [withActivity('before recent', firstActivity), withActivity('after recent', secondActivity)]]);
   await page.waitForFunction(() => fixture.trace.length === 2);
   result = await page.evaluate(() => ({ trace: fixture.trace, renders: fixture.renders }));
   assert.equal(result.renders.length, 2, 'a recent change must fall back to rendering both drafts');
-  assert.deepEqual(result.trace.map((x) => x.recent), [firstActivity.recent, secondActivity.recent]);
-  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), secondActivity.recent);
+  assert.deepEqual(result.trace.map((x) => x.data.activity.recent), [firstActivity.recent, secondActivity.recent]);
+  assert.deepEqual(result.trace.map((x) => x.recent), [[], []]);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), []);
+  assert.deepEqual(await page.locator('#activityDetails .activity-action').allTextContents(), ['Ran a command', 'Ran a command']);
   await page.locator('#activityToggle').click();
 
   for (const [a, b] of [
+    [firstActivity, { ...firstActivity, focus: false }],
+    [firstActivity, { ...firstActivity, groups: [{ heading: 'Running tests', items: firstActivity.groups[0].items }] }],
     [{ active: [], latest: null, recent: ['Tool finished', 'Tool failed'] }, { active: [], latest: null, recent: ['Tool failed', 'Tool finished'] }],
     [{ active: [], latest: null }, { active: [], latest: null, recent: [] }],
     [{ active: [], latest: null, recent: ['Tool finished', 1] }, { active: [], latest: null, recent: ['Tool finished', 1] }],

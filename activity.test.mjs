@@ -1,16 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { activity } from './activity.mjs';
+const legacy = (a) => { const { active, latest, recent } = a.view(); return { active, latest, recent }; };
 
 test('tracks concurrent calls without publishing arguments, names, IDs or result text', () => {
   const a = activity();
   a.start('secret-id', 'bash');
   a.start('other-id', 'update_page');
-  assert.deepEqual(a.view(), { active: ['Tool 1', 'Page update 2'], latest: null, recent: [] });
+  assert.deepEqual(legacy(a), { active: ['Tool 1', 'Page update 2'], latest: null, recent: [] });
   a.end('secret-id', true);
-  assert.deepEqual(a.view(), { active: ['Page update 2'], latest: 'Tool failed', recent: ['Tool failed'] });
+  assert.deepEqual(legacy(a), { active: ['Page update 2'], latest: 'Tool failed', recent: ['Tool failed'] });
   a.end('other-id', false);
-  assert.deepEqual(a.view(), { active: [], latest: 'Page update outcome unknown', recent: ['Page update outcome unknown', 'Tool failed'] });
+  assert.deepEqual(legacy(a), { active: [], latest: 'Page update outcome unknown', recent: ['Page update outcome unknown', 'Tool failed'] });
 });
 
 test('simultaneous generic calls have distinct stable public numbers', () => {
@@ -46,7 +47,7 @@ test('interruptions preserve unknown across generic results, until an artifact r
   a.start('a', 'update_shape_map');
   a.start('b', 'read_page');
   a.interrupt();
-  assert.deepEqual(a.view(), { active: [], latest: 'Map update outcome unknown', recent: ['Tool outcome unknown', 'Map update outcome unknown'] });
+  assert.deepEqual(legacy(a), { active: [], latest: 'Map update outcome unknown', recent: ['Tool outcome unknown', 'Map update outcome unknown'] });
   a.start('c', 'bash');
   a.end('c', false);
   assert.equal(a.view().latest, 'Map update outcome unknown');
@@ -61,7 +62,7 @@ test('interruptions preserve unknown across generic results, until an artifact r
   a.end('f', true);
   assert.equal(a.view().latest, 'Tool failed');
   a.reset();
-  assert.deepEqual(a.view(), { active: [], latest: null, recent: [] });
+  assert.deepEqual(legacy(a), { active: [], latest: null, recent: [] });
   a.start('g', 'bash');
   assert.deepEqual(a.view().active, ['Tool 1']);
 });
@@ -117,4 +118,73 @@ test('interrupted calls are recorded as unknown unless explicitly acknowledged',
   a.ack('c', false);
   a.interrupt();
   assert.deepEqual(a.view().recent, ['Map unchanged', 'Tool outcome unknown', 'Page update outcome unknown']);
+});
+
+
+test('approved headings group actions and delayed endings keep their original group across turns', () => {
+  const a = activity();
+  a.start('h', 'public_activity_heading'); a.start('r', 'read'); a.heading('h', 'Reviewing documentation');
+  a.batch(); a.start('p', 'update_page'); a.ack('p', true); a.end('p', false); a.end('r', true);
+  assert.deepEqual(a.view().groups, [
+    { heading: 'Activity', items: [{ label: 'Page update', status: 'finished', receipt: 'updated' }] },
+    { heading: 'Reviewing documentation', items: [{ label: 'Reading a file', status: 'failed' }] },
+  ]);
+  a.batch(); a.start('next', 'bash');
+  assert.equal(a.view().active[0], 'Tool 3');
+  assert.equal(a.view().latest, 'Tool failed');
+  assert(a.view().recent.includes('Page updated'));
+});
+
+test('only resolver approved safe labels for read edit write are published', () => {
+  const a = activity({ resolveTarget: (cwd, path) => path === '/allowed' && cwd === '/work' ? 'README.md' : 'bad/private' });
+  a.start('a', 'read', { path: '/allowed', data: 'secret' }, '/work');
+  a.start('b', 'edit', { path: '/private' }, '/work');
+  a.start('c', 'bash', { path: '/allowed', command: 'secret' }, '/work');
+  assert.deepEqual(a.view().groups[0].items.map(x => [x.label,x.target]), [['Reading a file','README.md'], ['Editing a file',undefined], ['Running a command',undefined]]);
+  assert.doesNotMatch(JSON.stringify(a.view()), /secret|private|allowed|work/);
+});
+
+test('unknown and interrupted rows, rejected headings and bounds', () => {
+  const a = activity(); a.start('h','public_activity_heading'); a.heading('h','/private'); a.start('p','update_page'); a.start('x','read'); a.interrupt();
+  assert.deepEqual(a.view().groups[0], { heading:'Activity', items:[{label:'Page update',status:'not completed',receipt:'unknown'},{label:'Reading a file',status:'not completed'}] });
+  for (let i=0;i<30;i++) { a.batch(); a.start(String(i),'secret-tool'); a.end(String(i), false); }
+  assert.equal(a.view().groups.length, 8); assert.doesNotMatch(JSON.stringify(a.view()), /private|secret/);
+});
+
+test('a new tool-free turn clears only current focus, not receipts or call numbering', () => {
+  const a = activity(); a.turn(); a.start('h', 'public_activity_heading'); a.heading('h', 'Running tests');
+  a.start('p','update_page'); a.end('p', false);
+  assert.equal(a.view().focus, true);
+  a.interrupt(); a.turn();
+  assert.equal(a.view().focus, false);
+  assert.equal(a.view().groups[0].heading, 'Running tests');
+  assert.equal(a.view().latest, 'Page update outcome unknown');
+  a.start('n','read'); assert.equal(a.view().active[0], 'Tool 2');
+});
+
+test('heading declarations are scoped, bounded, safe, and delayed finishes update their original group', () => {
+  const a = activity();
+  a.start('old', 'read'); a.start('heading', 'public_activity_heading'); a.start('new', 'bash');
+  a.heading('heading', 'Running tests'); a.end('heading', false); a.end('new', true); a.end('old', false);
+  assert.deepEqual(a.view().groups, [
+    { heading: 'Running tests', items: [{ label: 'Running a command', status: 'failed' }] },
+    { heading: 'Activity', items: [{ label: 'Reading a file', status: 'finished' }] },
+  ]);
+  a.batch(); a.start('ignored','public_activity_heading'); a.heading('ignored','/private'); a.end('ignored');
+  a.heading('ignored','Running tests'); a.start('x','read');
+  assert.equal(a.view().groups[0].heading,'Activity');
+  for (let i = 0; i < 50; i++) { a.batch(); a.start(`h${i}`, 'public_activity_heading'); a.end(`h${i}`); }
+  assert.equal(a.view().groups[0].items[0].label, 'Reading a file', 'empty headings do not evict real work');
+  for (let i = 0; i < 30; i++) { a.batch(); a.start(`x${i}`, 'secret-tool'); a.end(`x${i}`, false); }
+  assert.equal(a.view().groups.length, 8);
+  assert.doesNotMatch(JSON.stringify(a.view()), /secret|private/);
+});
+
+test('action rows and exported active identifiers remain bounded during a large batch', () => {
+  const a = activity();
+  for (let i = 0; i < 100; i++) a.start(`id${i}`, 'read');
+  assert.equal(a.view().groups[0].items.length, 20);
+  assert.equal(a.view().active.length, 20);
+  a.interrupt();
+  assert(a.view().groups[0].items.every(item => item.status === 'not completed'));
 });

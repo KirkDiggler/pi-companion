@@ -134,12 +134,12 @@ try {
   // A session change must reset both the disclosure state and the actual hidden property.
   await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated'] } }));
   await page.locator('#activityToggle').click();
-  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
-  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
-  await page.evaluate(id => location.hash = id, ids[1]);
-  await page.getByText('Earlier reply 119', {exact:false}).waitFor();
   assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), true);
+  await page.evaluate(id => location.hash = id, ids[1]);
+  await page.getByText('Earlier reply 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
   assert.equal(await page.locator('main article').count(), 50);
   await page.setViewportSize({ width: 1280, height: 700 });
   await page.evaluate(() => { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; });
@@ -159,6 +159,7 @@ try {
   const beforeInteractions = await position();
   await page.locator('#splitDivider').press('ArrowRight');
   assert(Math.abs(await position() - beforeInteractions) < 3, 'resize preserves the visible reply');
+  await page.locator('#activityToggle').click();
   await page.locator('#activityToggle').click();
   assert.equal(await page.getAttribute('#activityToggle', 'aria-expanded'), 'true');
   assert(Math.abs(await position() - beforeInteractions) < 3, 'expanding activity preserves reading position');
@@ -269,7 +270,8 @@ try {
     [ids[1], [streaming('recent one', firstActivity), streaming('recent two', secondActivity)]]);
   await page.waitForFunction(() => document.querySelector('#draft').textContent.includes('recent two'));
   assert.equal(await page.evaluate(() => draftRenders), 2, 'a recent activity change retains both renders');
-  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), secondActivity.recent);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), []);
+  assert.equal(await page.locator('#activityDetails .activity-action').count(), 2);
   assert.equal(await page.inputValue('#composer textarea'), multilineDraft);
   await page.evaluate(() => { Element.prototype.replaceChildren = originalReplace; });
   await page.locator('#loadEarlier').evaluate(el => el.click());
@@ -340,12 +342,12 @@ try {
   // A session change must reset both the disclosure state and the actual hidden property.
   await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated'] } }));
   await page.locator('#activityToggle').click();
-  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
-  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
-  await page.evaluate(id => location.hash = id, ids[1]);
-  await page.getByText('Earlier reply 119', {exact:false}).waitFor();
   assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), true);
+  await page.evaluate(id => location.hash = id, ids[1]);
+  await page.getByText('Earlier reply 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
   await page.evaluate(id => location.hash = id, ids[0]);
   await page.waitForFunction(() => active === '11111111-1111-4111-8111-111111111111' && loaded);
   assert.equal(await page.evaluate(() => document.querySelector('main') === window.keptMain), true, 'session restore reuses loaded nodes');

@@ -23,6 +23,7 @@
     "local.mjs",
     "lineage.mjs",
     "activity.mjs",
+    "activity-targets.mjs",
     "hub.mjs",
     "phone.mjs",
     "host.mjs",

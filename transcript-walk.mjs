@@ -80,8 +80,11 @@ try {
   await composer.fill('follow up');
   assert.equal(await page.locator('#composer button').innerText(), 'Follow up');
   await composer.press('Control+Enter');
+  // The previous submission must not mask a missing waiting-state guard.
+  await page.waitForFunction(() => views.get(active)?.sending === false);
   await page.evaluate(() => { selected().running = false; controls(); });
   await composer.fill('held');
+  assert.equal(await page.locator('#composer button').isEnabled(), true);
   // Use the real waiting state so a concurrent controls() repaint cannot re-enable Send.
   await page.evaluate(() => { selected().waiting = true; controls(); });
   assert.equal(await page.locator('#composer button').isDisabled(), true);

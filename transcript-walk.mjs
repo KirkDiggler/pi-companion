@@ -47,9 +47,14 @@ try {
   const composer = page.locator('#composer textarea');
   await page.evaluate(() => {
     const originalFetch = window.fetch;
+    synthetic.restoreComposer = () => {
+      window.fetch = originalFetch;
+      delete synthetic.sent;
+      delete synthetic.restoreComposer;
+    };
     synthetic.sent = [];
     window.fetch = async (url, options) => {
-      if (!url.startsWith('/send/')) return originalFetch(url, options);
+      if (!String(url).startsWith('/send/')) return originalFetch(url, options);
       synthetic.sent.push(options.body);
       return new Response('Submitted');
     };
@@ -82,7 +87,7 @@ try {
   assert.equal(await composer.inputValue(), 'held');
   assert.deepEqual(await page.evaluate(() => synthetic.sent), ['line one\n\nline two', 'follow up']);
   await composer.fill('');
-  await page.evaluate(() => controls());
+  await page.evaluate(() => { synthetic.restoreComposer(); controls(); });
   console.log('PASS Ctrl+Enter sends and follows up; newline, composition, repeat and disabled guards');
   // The control's accessible name includes its visible summary; outcomes have no ordinals.
   await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated', 'Tool finished'] } }));

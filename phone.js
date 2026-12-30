@@ -48,7 +48,7 @@ async function loadImage(button) {
     images.set(button, img.src);
     await img.decode();
     if (!images.has(button)) return;
-    const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
+    const follow = chatAtBottom();
     button.replaceChildren(img);
     button.disabled = false;
     button.onclick = () => {
@@ -58,7 +58,7 @@ async function loadImage(button) {
       viewer.querySelector('strong').textContent = img.alt;
       viewer.showModal();
     };
-    if (follow && !$('#live').hidden) window.scrollTo(0, document.body.scrollHeight);
+    if (follow && $('#live').contains(button) && !$('#live').hidden) chatBottom();
   } catch {
     button.textContent = 'Image unavailable';
   }
@@ -238,8 +238,66 @@ function paintRoster() {
   $('#origin').textContent = item ? 'Session · ' + item.name : '';
   controls();
 }
+// Keep in sync with the split-view media query in index.html.
+const wideLayout = matchMedia('(min-width: 1100px)');
+const workarea = $('#workarea'), chatScroll = $('#chatScroll');
+let artifactOpen = false, workspacePosition = 0, chatPosition = 0;
+function splitView() { return artifactOpen && wideLayout.matches; }
+function chatVisible() {
+  return !$('#live').hidden && !(splitView() && workarea.classList.contains('focus-workspace'));
+}
+function chatTop() { return splitView() ? chatScroll.scrollTop : scrollY; }
+function chatAtBottom() {
+  if (!chatVisible()) return false;
+  return splitView()
+    ? chatScroll.scrollTop + chatScroll.clientHeight >= chatScroll.scrollHeight - 100
+    : innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
+}
+function scrollChat(top) {
+  if (!chatVisible()) return;
+  if (splitView()) chatScroll.scrollTop = top;
+  else window.scrollTo(0, top);
+}
+function chatBottom() {
+  if (chatVisible()) scrollChat(splitView() ? chatScroll.scrollHeight : document.body.scrollHeight);
+}
+chatScroll.addEventListener('scroll', () => { if (splitView() && chatVisible()) chatPosition = chatScroll.scrollTop; });
+$('#workspace').addEventListener('scroll', () => { if (splitView()) workspacePosition = $('#workspace').scrollTop; });
+window.addEventListener('scroll', () => {
+  if (!splitView() && artifactOpen) workspacePosition = scrollY;
+  else if (!artifactOpen) chatPosition = scrollY;
+});
+wideLayout.addEventListener('change', () => {
+  if (!active || !artifactOpen) return;
+  $('#live').hidden = !wideLayout.matches;
+  if (wideLayout.matches) {
+    if (chatVisible()) {
+      resizeDraft();
+      chatScroll.scrollTop = views.get(active)?.position ?? chatPosition;
+    }
+    $('#workspace').scrollTop = workspacePosition;
+    window.scrollTo(0, 0);
+  } else {
+    views.get(active).position = chatPosition;
+    window.scrollTo(0, workspacePosition);
+  }
+  updateFitLabel();
+});
+$('#focusWorkspace').onclick = () => {
+  if (chatVisible()) {
+    chatPosition = chatTop();
+    views.get(active).position = chatPosition;
+  }
+  const focused = workarea.classList.toggle('focus-workspace');
+  $('#focusWorkspace').setAttribute('aria-pressed', String(focused));
+  $('#focusWorkspace').textContent = focused ? 'Show conversation' : 'Focus work';
+  if (!focused) {
+    resizeDraft();
+    chatScroll.scrollTop = views.get(active).position ?? chatPosition;
+  }
+};
 function transcript(data) {
-  const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
+  const follow = chatAtBottom();
   if (data.history || data.append) {
     const { history, append } = updateThreads(data);
     if (history) {
@@ -254,10 +312,10 @@ function transcript(data) {
   workActivity = data.activity;
   waiting = data.waiting;
   controls();
-  if (!$('#live').hidden) {
+  if (chatVisible()) {
     const view = views.get(active);
-    if (data.history) window.scrollTo(0, view.position ?? document.body.scrollHeight);
-    else if (follow) window.scrollTo(0, document.body.scrollHeight);
+    if (data.history) scrollChat(view.position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
+    else if (follow) chatBottom();
   }
 }
 function unpair() {
@@ -333,7 +391,7 @@ function navigate() {
     $('#notice').textContent = 'Session disconnected. Choose another session.';
   } else if (next) $('#notice').textContent = '';
   const changed = active !== next;
-  if (active && !$('#live').hidden) views.get(active).position = scrollY;
+  if (active && chatVisible()) views.get(active).position = chatTop();
   if (changed) {
     clearImages();
     chatStream?.abort();
@@ -352,19 +410,33 @@ function navigate() {
   $('#dashboard').hidden = !!active;
   $('#sessions').hidden = !active;
   $('#openArtifact').hidden = !active || !!section;
-  $('#live').hidden = !active || !!section;
+  artifactOpen = !!active && !!section;
+  workarea.classList.toggle('split', artifactOpen);
+  if (changed || !artifactOpen) {
+    workarea.classList.remove('focus-workspace');
+    $('#focusWorkspace').setAttribute('aria-pressed', 'false');
+    $('#focusWorkspace').textContent = 'Focus work';
+  }
+  $('#live').hidden = !active || (artifactOpen && !wideLayout.matches);
   showPage(active, section, revision, changed, panel, anchor);
   paintRoster();
   if (active && changed) {
     chatStream = new AbortController();
     stream(active, chatStream.signal);
   }
-  if (active && !section) {
+  if (active && chatVisible()) {
     resizeDraft();
-    window.scrollTo(0, views.get(active).position ?? document.body.scrollHeight);
-  } else window.scrollTo(0, 0);
+    scrollChat(views.get(active).position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
+  }
+  if (artifactOpen) {
+    workspacePosition = 0;
+    $('#workspace').scrollTop = 0;
+    if (!splitView()) window.scrollTo(0, 0);
+  } else if (!active) window.scrollTo(0, 0);
+  updateFitLabel();
 }
 function resizeDraft() {
+  if (!chatVisible()) return;
   const input = $('textarea');
   input.style.height = 'auto';
   input.style.height = input.scrollHeight + 3 + 'px';
@@ -462,7 +534,7 @@ $('#composer').onsubmit = async (e) => {
       $('#result').textContent = view.result;
       $('textarea').value = view.text;
       resizeDraft();
-      if (!view.text && !$('#live').hidden) window.scrollTo(0, document.body.scrollHeight);
+      if (!view.text && !$('#live').hidden) chatBottom();
       controls();
     }
   }

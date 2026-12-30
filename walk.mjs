@@ -1087,6 +1087,244 @@ try {
   assert.equal(await p.locator('main article.user').count(), launchTest ? 5 : 4);
   await p.fill('#question', 'Why does this go through here?');
   await p.screenshot({ path: '.superpowers/selection.png' });
+
+  // The real route and SVG selection remain usable alongside the same conversation on desktop.
+  const wide = await browser.newPage({ viewport: { width: 800, height: 800 }, ignoreHTTPSErrors: true });
+  wide.setDefaultTimeout(6500);
+  wide.on('pageerror', (e) => errors.push(e.message));
+  await wide.goto(url);
+  await wide.evaluate((access) => sessionStorage.setItem('access', access), token);
+  await wide.reload();
+  await wide.locator('.session').filter({ hasText: 'Rules' }).click();
+  await wide.getByText('private-1', { exact: true }).waitFor();
+  const wrappingDraft = 'A wrapping draft with enough words to occupy more lines in the narrower desktop chat column than in this single view.';
+  await wide.fill('#composer textarea', wrappingDraft);
+  const narrowDraftHeight = await wide.locator('#composer textarea').evaluate((el) => el.getBoundingClientRect().height);
+  await wide.click('#openArtifact');
+  await wide.locator('#document h1').waitFor();
+  assert(!(await wide.isVisible('#composer textarea')), 'Page hides chat in narrow view');
+  await wide.setViewportSize({ width: 1280, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  const draftSize = await wide.locator('#composer textarea').evaluate((el) => {
+    const height = el.getBoundingClientRect().height, old = el.style.height;
+    el.style.height = 'auto';
+    const required = el.scrollHeight + 3;
+    el.style.height = old;
+    return { height, required };
+  });
+  assert(draftSize.required > narrowDraftHeight + 5, 'draft wraps onto additional lines in split view');
+  assert(Math.abs(draftSize.height - draftSize.required) < 3, `revealed draft is remeasured: ${JSON.stringify(draftSize)}`);
+  assert.equal(await wide.inputValue('#composer textarea'), wrappingDraft);
+  await wide.fill('#composer textarea', 'desktop Rules draft\nsecond line\nthird line');
+  await wide.frameLocator('#document iframe').locator('svg').waitFor();
+  assert(await wide.isVisible('#composer textarea'), 'conversation stays visible beside Page');
+  await wide.screenshot({ path: '.superpowers/desktop-page.png' });
+  await wide.click('#openMap');
+  await wide.locator('[data-panel="preview"]').click();
+  await wide.locator('.shape [data-anchor="document--reader"]').click();
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  await wide.fill('#question', 'Desktop connection draft');
+  const paneGeometry = await wide.evaluate(() => {
+    const chat = document.querySelector('#live').getBoundingClientRect();
+    const work = document.querySelector('#workspace').getBoundingClientRect();
+    return { chatRight: chat.right, workLeft: work.left, workWidth: work.width, viewport: innerWidth };
+  });
+  assert(paneGeometry.chatRight <= paneGeometry.workLeft && paneGeometry.workWidth < paneGeometry.viewport);
+  await wide.locator('#drawing').scrollIntoViewIfNeeded();
+  assert((await wide.locator('.shape').boundingBox()).width <= 400, 'small custom drawings are not blown up');
+  // Preview's 360px drawing must visibly switch sizes and labels on each side of the breakpoint.
+  const shapeWidth = () => wide.locator('.shape').evaluate((el) => el.getBoundingClientRect().width);
+  assert.equal(await wide.innerText('#fit'), 'Fit width');
+  assert(Math.abs(await shapeWidth() - 360) < 2, 'split actual drawing uses its 360px viewBox');
+  await wide.click('#fit');
+  assert.equal(await wide.innerText('#fit'), 'Actual size');
+  assert(await shapeWidth() > 500, 'split fit width expands the preview drawing');
+  await wide.setViewportSize({ width: 1099, height: 800 });
+  await wide.waitForFunction(() => document.querySelector('#live').hidden);
+  assert(!(await wide.isVisible('#focusWorkspace')), 'focus control is hidden below the split breakpoint');
+  assert.notEqual(await wide.locator('#workarea').evaluate((el) => getComputedStyle(el).display), 'grid', 'narrow workspace is not split');
+  assert.equal(await wide.innerText('#fit'), 'Actual size');
+  const narrowFit = await shapeWidth();
+  assert(narrowFit > 900 && narrowFit < 1100, `narrow fit follows workspace width: ${narrowFit}`);
+  await wide.click('#fit');
+  assert.equal(await wide.innerText('#fit'), 'Fit width');
+  assert(Math.abs(await shapeWidth() - 1200) < 2, 'narrow actual size is 1200px');
+  await wide.setViewportSize({ width: 1100, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  assert(await wide.isVisible('#focusWorkspace'), 'focus control is visible at the split breakpoint');
+  assert.equal(await wide.locator('#workarea').evaluate((el) => getComputedStyle(el).display), 'grid', 'workspace is split at the breakpoint');
+  assert.equal(await wide.innerText('#fit'), 'Actual size');
+  assert(await shapeWidth() > 500 && await shapeWidth() < 700, 'split fit ignores narrow actual class');
+  await wide.click('#fit');
+  assert.equal(await wide.innerText('#fit'), 'Fit width');
+  assert(Math.abs(await shapeWidth() - 360) < 2, 'split actual returns to 360px');
+  await wide.setViewportSize({ width: 1280, height: 800 });
+  await wide.screenshot({ path: '.superpowers/desktop-map.png' });
+  // A real failed synthetic update must not block selection or drafts in split view.
+  await b.type('Exercise activity failure');
+  await wide.locator('#workActivity').getByText('Page update failed').waitFor();
+  await b.expect(/Activity fixture finished/);
+  assert(!/private fixture/.test(await wide.locator('#workActivity').innerText()));
+  await wide.locator('.shape [data-anchor="reader"]').click();
+  const connection = wide.locator('.shape [data-anchor="document--reader"]');
+  await connection.focus();
+  await connection.press('Enter');
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  await wide.screenshot({ path: '.superpowers/desktop-map-activity.png' });
+  await wide.evaluate(() => transcript({ activity: {
+    active: Array.from({ length: 80 }, (_, i) => `Tool ${i + 1}`), latest: 'Page update failed',
+  } }));
+  const composerInView = await wide.locator('#composer textarea').evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight;
+  });
+  assert(composerInView, 'many concurrent activity labels do not push the split composer offscreen');
+  await wide.evaluate(() => transcript({ activity: { active: [], latest: 'Page update failed' } }));
+  const independent = await wide.evaluate(async () => {
+    const chat = document.querySelector('#chatScroll'), work = document.querySelector('#workspace');
+    chat.scrollTop = 200; work.scrollTop = 150;
+    await new Promise(requestAnimationFrame);
+    const before = work.scrollTop;
+    chat.scrollTop = 300;
+    await new Promise(requestAnimationFrame);
+    return { chat: chat.scrollTop, work: work.scrollTop, before };
+  });
+  assert(independent.chat > 0 && independent.work > 0 && independent.work === independent.before, 'panes scroll independently');
+  // Exercise focus through real navigation and a session switch with a multiline draft.
+  const focusBefore = await wide.evaluate(async () => {
+    const chat = document.querySelector('#chatScroll');
+    chat.scrollTop = 300;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return { top: chat.scrollTop, max: chat.scrollHeight - chat.clientHeight, height: document.querySelector('#composer textarea').getBoundingClientRect().height };
+  });
+  assert(focusBefore.top > 0 && focusBefore.top < focusBefore.max - 100, 'focus regression starts at a non-bottom position');
+  const focusStyle = await wide.locator('#focusWorkspace').evaluate((el) => getComputedStyle(el).backgroundColor);
+  const backStyle = await wide.locator('#backChat').evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.equal(focusStyle, backStyle, 'focus toggle uses secondary navigation styling');
+  await wide.evaluate(() => {
+    window.hiddenChatReads = [];
+    const live = document.querySelector('#live');
+    for (const [element, properties] of [
+      [document.querySelector('#chatScroll'), ['scrollTop', 'scrollHeight', 'clientHeight']],
+      [document.querySelector('#composer textarea'), ['scrollHeight']],
+    ]) {
+      for (const property of properties) {
+        const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, property);
+        Object.defineProperty(element, property, {
+          configurable: true,
+          get() {
+            if (getComputedStyle(live).display === 'none') window.hiddenChatReads.push(property);
+            return descriptor.get.call(this);
+          },
+          set: descriptor.set && function (value) { descriptor.set.call(this, value); },
+        });
+      }
+    }
+  });
+  await wide.click('#focusWorkspace');
+  assert.notEqual(await wide.locator('#focusWorkspace').evaluate((el) => getComputedStyle(el).backgroundColor), focusStyle, 'pressed focus state is visually distinct');
+  assert(!(await wide.isVisible('#composer textarea')));
+  await wide.click('#openPage');
+  await wide.locator('#document h1').waitFor();
+  await wide.setViewportSize({ width: 1099, height: 800 });
+  await wide.waitForFunction(() => document.querySelector('#live').hidden);
+  await wide.setViewportSize({ width: 1100, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  assert(!(await wide.isVisible('#composer textarea')), 'focus keeps chat hidden across breakpoint');
+  assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'focused resize never reads hidden conversation dimensions');
+  await wide.setViewportSize({ width: 1280, height: 800 });
+  // Reconnect the real session stream while the conversation is hidden.
+  await wide.evaluate(async () => {
+    const history = new Promise((resolve) => {
+      const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
+      observer.observe(document.querySelector('main'), { childList: true });
+    });
+    chatStream.abort();
+    chatStream = new AbortController();
+    stream(active, chatStream.signal);
+    await Promise.race([history, new Promise((_, reject) => setTimeout(() => reject(Error('session reconnect timed out')), 6000))]);
+  });
+  await wide.click('#focusWorkspace');
+  assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'hidden conversation dimensions are never read');
+  const focusAfter = await wide.evaluate(() => ({
+    top: document.querySelector('#chatScroll').scrollTop,
+    height: document.querySelector('#composer textarea').getBoundingClientRect().height,
+  }));
+  await wide.evaluate(async () => {
+    document.querySelector('#chatScroll').scrollTop = 300;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await wide.click('#focusWorkspace');
+  await wide.click('#sessions');
+  await wide.locator('.session').filter({ hasText: 'Web Client' }).click();
+  await wide.getByText('private-3', { exact: true }).waitFor();
+  await wide.click('#sessions');
+  await wide.locator('.session').filter({ hasText: 'Rules' }).click();
+  await wide.getByText('private-1', { exact: true }).waitFor();
+  const switchTop = await wide.evaluate(() => scrollY);
+  assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'session switching never reads hidden conversation dimensions');
+  const focusErrors = [];
+  if (Math.abs(focusAfter.height - focusBefore.height) >= 3) focusErrors.push(`composer height ${focusBefore.height} -> ${focusAfter.height}`);
+  if (Math.abs(focusAfter.top - focusBefore.top) >= 5) focusErrors.push(`navigation scroll ${focusBefore.top} -> ${focusAfter.top}`);
+  if (Math.abs(switchTop - focusBefore.top) >= 5) focusErrors.push(`session scroll ${focusBefore.top} -> ${switchTop}`);
+  assert.deepEqual(focusErrors, [], 'focus navigation and session switch preserve composer and scroll');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  await wide.click('#openArtifact');
+  await wide.click('#openMap');
+  await wide.locator('[data-panel="preview"]').click();
+  await wide.locator('.shape [data-anchor="document--reader"]').click();
+  assert(await wide.isVisible('#focusWorkspace'), 'focus control is displayed in split view');
+  const positions = await wide.evaluate(async () => {
+    const chat = document.querySelector('#chatScroll'), work = document.querySelector('#workspace');
+    chat.scrollTop = 250; work.scrollTop = 160;
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    return { chat: chat.scrollTop, work: work.scrollTop, saved: views.get(active).position };
+  });
+  assert(Math.abs(positions.chat - 250) < 5 && Math.abs(positions.saved - positions.chat) > 5, 'resize starts at a distinct unsaved chat location');
+  await wide.setViewportSize({ width: 390, height: 820 });
+  await wide.waitForFunction(() => document.querySelector('#live').hidden);
+  assert(!(await wide.isVisible('#composer textarea')));
+  assert(Math.abs((await wide.evaluate(() => scrollY)) - positions.work) < 5, 'workspace location survives narrow resize');
+  assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
+  await wide.setViewportSize({ width: 1280, height: 800 });
+  await wide.waitForFunction(() => !document.querySelector('#live').hidden);
+  assert(await wide.isVisible('#composer textarea'));
+  const restored = await wide.evaluate(() => ({ chat: document.querySelector('#chatScroll').scrollTop, work: document.querySelector('#workspace').scrollTop }));
+  assert(Math.abs(restored.chat - positions.chat) < 5 && Math.abs(restored.work - positions.work) < 5, 'pane locations survive round-trip resize');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  await wide.click('#askPoint');
+  await wide.locator('main article.assistant').last().getByText(/Desktop connection draft/).waitFor();
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  assert(await wide.isVisible('#composer textarea'));
+  await wide.fill('#question', 'Unsent Rules-only question');
+  await wide.click('#sessions');
+  await wide.locator('.session').filter({ hasText: 'Web Client' }).click();
+  await wide.getByText('private-3', { exact: true }).waitFor();
+  assert(!(await wide.locator('main').innerText()).includes('Desktop connection draft'));
+  assert.equal(await wide.inputValue('#composer textarea'), '');
+  await wide.click('#openArtifact');
+  await wide.click('#openMap');
+  await wide.getByText('No shape map in this session yet.').waitFor();
+  assert(!(await wide.isVisible('#question')));
+  await wide.click('#sessions');
+  await wide.locator('.session').filter({ hasText: 'Rules' }).click();
+  await wide.getByText('private-1', { exact: true }).waitFor();
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  await wide.click('#openArtifact');
+  await wide.click('#openMap');
+  await wide.locator('[data-panel="preview"]').click();
+  await wide.locator('.shape [data-anchor="document--reader"]').click();
+  assert.equal(await wide.inputValue('#question'), 'Unsent Rules-only question');
+  await wide.close();
+  console.log('PASS desktop split Page/map, SVG connection, resize, focus, draft and session isolation');
+
   await p.click('#askPoint');
   await p
     .locator('main article.assistant')
@@ -1106,14 +1344,15 @@ try {
   await replyButton.click();
   const checkMapReply = async (clarified = false) => {
     const threads = p.locator('#threads > div');
-    await threads.nth(1).waitFor();
-    assert.equal(await threads.count(), 2);
-    assert.deepEqual(await threads.first().locator('p').allTextContents(), [
+    await threads.nth(2).waitFor();
+    assert.equal(await threads.count(), 3);
+    assert.deepEqual(await threads.nth(0).locator('p').allTextContents(), ['Desktop connection draft']);
+    assert.deepEqual(await threads.nth(1).locator('p').allTextContents(), [
       'Why does this go through here?',
       mapAnswer,
       ...(clarified ? [laterAnswer] : []),
     ]);
-    assert.deepEqual(await threads.last().locator('p').allTextContents(), [secondQuestion]);
+    assert.deepEqual(await threads.nth(2).locator('p').allTextContents(), [secondQuestion]);
     assert.equal(await p.locator('#threads draft, main article draft').count(), 0);
     assert.equal(await replyButton.count(), clarified ? 2 : 1);
     assert.equal(await p.locator('main article.assistant .pointRef + p').first().textContent(), mapAnswer);

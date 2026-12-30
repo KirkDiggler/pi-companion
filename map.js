@@ -211,6 +211,8 @@ function openPanel(part, anchor) {
   $('#intro').textContent = part.intro;
   const svg = buildSVG(part.drawing);
   svg.classList.add('shape');
+  const width = svg.viewBox.baseVal.width;
+  $('#drawing').style.setProperty('--drawing-width', Math.min(1200, Math.max(360, width || 1200)) + 'px');
   $('#drawing').replaceChildren(svg);
   $('#drawing').scrollLeft = 0;
   $('#notes').replaceChildren(
@@ -301,7 +303,12 @@ async function submitPoint(kind) {
     if (id !== active || doc !== mapDoc || !focusItem || draftKey() !== key) return;
     if (result.ok) {
       view.position = undefined;
-      location.hash = id;
+      if (!splitView()) location.hash = id;
+      else {
+        if ($('#question').value.trim() === text) $('#question').value = '';
+        $('#pointNotice').textContent = message || 'Submitted';
+        chatBottom();
+      }
     } else {
       $('#pointNotice').textContent = message;
       if (result.status === 409) $('#latest').hidden = false;
@@ -320,7 +327,12 @@ $('#question').oninput = () => {
 $('#askPoint').onclick = () => submitPoint('question');
 $('#decidePoint').onclick = () => submitPoint('decision');
 $('#clearPoint').onclick = () => selectItem();
-$('#fit').onclick = () => {
-  const full = $('#drawing').classList.toggle('actual');
+function updateFitLabel() {
+  const full = splitView() ? !$('#drawing').classList.contains('fit-width') : $('#drawing').classList.contains('actual');
   $('#fit').textContent = full ? 'Fit width' : 'Actual size';
+}
+$('#fit').onclick = () => {
+  if (splitView()) $('#drawing').classList.toggle('fit-width');
+  else $('#drawing').classList.toggle('actual');
+  updateFitLabel();
 };

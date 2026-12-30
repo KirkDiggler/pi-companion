@@ -4,6 +4,7 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Send or follow up from the message field with Ctrl+Enter; Enter and Shift+Enter still add new lines.
 - Expand the session activity cue above the composer to see up to 20 recent safe outcomes, with active counts and explicit unknowns. The list is session-scoped and in memory only.
 - Adjust the desktop conversation/work split with a draggable, keyboard-accessible divider. Reset the split or keep the browser-local preference across sessions and reloads.
 - Reduce redundant rendering when multiple assistant draft updates arrive together, while preserving conversation events and scroll behavior.

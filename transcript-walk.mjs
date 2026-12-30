@@ -82,12 +82,14 @@ try {
   await composer.press('Control+Enter');
   await page.evaluate(() => { selected().running = false; controls(); });
   await composer.fill('held');
-  await page.evaluate(() => { document.querySelector('#composer button').disabled = true; });
+  // Use the real waiting state so a concurrent controls() repaint cannot re-enable Send.
+  await page.evaluate(() => { selected().waiting = true; controls(); });
+  assert.equal(await page.locator('#composer button').isDisabled(), true);
   await composer.press('Control+Enter');
   assert.equal(await composer.inputValue(), 'held');
   assert.deepEqual(await page.evaluate(() => synthetic.sent), ['line one\n\nline two', 'follow up']);
   await composer.fill('');
-  await page.evaluate(() => { synthetic.restoreComposer(); controls(); });
+  await page.evaluate(() => { selected().waiting = false; synthetic.restoreComposer(); controls(); });
   console.log('PASS Ctrl+Enter sends and follows up; newline, composition, repeat and disabled guards');
   // The control's accessible name includes its visible summary; outcomes have no ordinals.
   await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated', 'Tool finished'] } }));

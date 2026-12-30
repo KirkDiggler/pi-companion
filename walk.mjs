@@ -1244,8 +1244,8 @@ try {
     let timer;
     try {
       await new Promise((resolve, reject) => {
-        transcript = (data, signal) => {
-          try { return original(data); }
+        transcript = (data, skipDraft, signal) => {
+          try { return original(data, skipDraft); }
           finally { if (signal === controller.signal && Array.isArray(data.history)) resolve(); }
         };
         timer = setTimeout(() => reject(Error('new session snapshot timed out')), 6000);

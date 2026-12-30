@@ -10,7 +10,8 @@ import { createServer as tcpServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import tls from 'node:tls';
-import { save } from './artifact.mjs';
+import { read, save } from './artifact.mjs';
+import { artifactTool } from './page-tools.mjs';
 import { existsSync } from 'node:fs';
 mkdirSync('.superpowers', { recursive: true });
 const root = mkdtempSync('/tmp/companion-walk-');
@@ -20,6 +21,8 @@ mkdirSync(root + '/.config/pi-companion', { recursive: true });
 writeFileSync(root + '/.config/pi-companion/activity.json', JSON.stringify({ targets: [{ path: root + '/public-source', label: 'README.md' }] }));
 const starts = [];
 const pagePrompts = [];
+const pageReads = [];
+const cloneAvailability = [];
 const headingAvailability = [];
 let imageReceipt, firstQuestionId, firstRevision;
 const secondQuestion = 'Can I share a <draft> preview?',
@@ -190,6 +193,12 @@ const model = createServer(async (req, res) => {
       questionId, replyId, revision: map.base, panel: panel.id, anchor,
     });
   }
+  if (text === 'Check inherited link') {
+    const offered = data.tools?.map((tool) => tool.function.name) || [];
+    const system = JSON.stringify(data.messages.filter((message) => message.role === 'system'));
+    cloneAvailability.push({ link: offered.includes('link_map_exchange'), reply: offered.includes('reply_to_map_question'),
+      get: offered.includes('get_section'), update: offered.includes('update_section'), guidance: system.includes('For a localized Page edit') });
+  }
   if ([
     'Check inherited link', 'Check inherited question', 'Check stale link', 'Check wrong panel', 'Clarify guard',
   ].includes(text)) {
@@ -221,6 +230,7 @@ const model = createServer(async (req, res) => {
   }
   if (data.messages.at(-1).tool_call_id === 'call_pinned_page') {
     const result = JSON.parse(text);
+    pageReads.push(result);
     push({ role: 'assistant', content: `Read ${result.revision}: ${result.markdown.split('\n')[0]}` });
     push({}, 'stop');
     res.end('data: [DONE]\n\n');
@@ -523,7 +533,7 @@ async function terminal(i) {
   );
   writeFileSync(
     dir + '/probe.ts',
-    `import { Type } from 'typebox'; export default function(pi){let saved;pi.registerCommand('disableheading',{description:'test',handler:async()=>{saved=pi.getActiveTools();pi.setActiveTools(saved.filter(n=>n!=='public_activity_heading'))}});pi.registerCommand('enableheading',{description:'test',handler:async()=>pi.setActiveTools(saved)});pi.registerTool({name:'read',label:'Read',description:'Read a file',parameters:Type.Object({path:Type.String()}),async execute(){return {content:[{type:'text',text:'private result'}],details:{}}}});pi.registerCommand('probe',{description:'probe',handler:async(_,ctx)=>ctx.ui.notify('SESSION='+ctx.sessionManager.getSessionId(),'info')});pi.registerCommand('waitprobe',{description:'test',handler:async(_,ctx)=>{await ctx.ui.confirm('Wait here','Continue?')}})}`,
+    `import { Type } from 'typebox'; export default function(pi){let saved;pi.registerCommand('disableheading',{description:'test',handler:async()=>{saved=pi.getActiveTools();pi.setActiveTools(saved.filter(n=>n!=='public_activity_heading'))}});pi.registerCommand('enableheading',{description:'test',handler:async()=>pi.setActiveTools(saved)});pi.registerTool({name:'read',label:'Read',description:'Read a file',parameters:Type.Object({path:Type.String()}),async execute(){return {content:[{type:'text',text:'private result'}],details:{}}}});pi.registerCommand('probe',{description:'probe',handler:async(_,ctx)=>ctx.ui.notify('SESSION='+ctx.sessionManager.getSessionId(),'info')});pi.registerCommand('toolprobe',{description:'test',handler:async(_,ctx)=>ctx.ui.notify('TOOLPROBE='+['link_map_exchange','reply_to_map_question','get_section','update_section'].map(n=>Number(pi.getActiveTools().includes(n))).join(''),'info')});pi.registerCommand('waitprobe',{description:'test',handler:async(_,ctx)=>{await ctx.ui.confirm('Wait here','Continue?')}})}`,
   );
   const child = spawn(
     'script',
@@ -1116,12 +1126,8 @@ try {
   assert.equal(await p.inputValue('textarea'), 'draft for Rules');
   assert(Math.abs((await p.evaluate(() => scrollY)) - 420) < 4);
   console.log('PASS waiting, streaming, working, isolated transcripts, drafts and scroll');
-  const first = await save(
-    b.id,
-    'new',
-    '# First page\n\n[Studio](https://example.org/studio)\n\n```mermaid\nflowchart TD\n A[Rules] --> B[Phone]\n```',
-    'Initial',
-  );
+  const firstPage = '# First page\n\n[Studio](https://example.org/studio)\n\n```mermaid\nflowchart TD\n A[Rules] --> B[Phone]\n```\n\n## Current\n\nOriginal current status.\n\n## Evidence\n\nThe evidence sentence stays pinned.\n';
+  const first = await save(b.id, 'new', firstPage, 'Initial');
   await p.click('#openArtifact');
   await p.frameLocator('iframe').locator('svg').waitFor();
   await p.locator('#openMap').waitFor();
@@ -1717,14 +1723,45 @@ try {
   console.log(
     'PASS linked selection, exact revision in Pi response, stale/foreign rejection, decision and chat return',
   );
-  await p.locator('#document h1').evaluate((el) => window.getSelection().selectAllChildren(el));
+  const evidence = p.locator('#document p').filter({ hasText: 'The evidence sentence stays pinned.' });
+  await evidence.evaluate((el) => {
+    el.scrollIntoView({ block: 'center' });
+    window.getSelection().selectAllChildren(el);
+  });
+  await p.waitForFunction(() => document.querySelector('#commentPage').textContent === 'Quote selection');
+  const evidenceTop = await evidence.evaluate((el) => el.getBoundingClientRect().top);
+  const currentSection = await artifactTool(b.id, 'get_section', { name: 'Current' });
+  assert.equal(currentSection.markdown, '\nOriginal current status.\n\n');
+  // Direct fixture writes do not broadcast an event: this response must come from Page polling.
+  const observedPoll = p.waitForResponse(async (response) => {
+    if (new URL(response.url()).pathname !== '/artifact/' + bId || !response.ok()) return false;
+    try { return (await response.json()).revision !== first; } catch { return false; }
+  }, { timeout: 10000 });
+  const updatedSection = await artifactTool(b.id, 'update_section', {
+    name: 'Current', base: currentSection.base,
+    markdown: '\nRevised current status from the local section tool.\n\n', summary: 'Update current section',
+  });
+  assert.equal(updatedSection.changed, true);
+  const sectionRevision = (await read(b.id)).current;
+  assert.notEqual(sectionRevision, first);
+  const polled = await (await observedPoll).json();
+  assert.equal(polled.revision, sectionRevision);
+  assert(polled.text.includes('Revised current status from the local section tool.'));
+  assert(polled.text.includes('The evidence sentence stays pinned.'));
+  await p.getByText('New revision available · viewing earlier version').waitFor();
+  assert.equal(await p.evaluate(() => getSelection().toString()), 'The evidence sentence stays pinned.');
+  assert(Math.abs((await evidence.evaluate((el) => el.getBoundingClientRect().top)) - evidenceTop) < 4,
+    'polling an unrelated section update preserves the selected reading position');
   await p.locator('#commentPage').click({ timeout: 3000 });
-  assert.equal(await p.innerText('#commentQuote'), 'First page');
+  assert.equal(await p.innerText('#commentQuote'), 'The evidence sentence stays pinned.');
+  assert.match(await p.innerText('#commentTarget'), new RegExp(first.slice(0, 7) + '.*Earlier revision'));
   assert(await p.isDisabled('#sendComment'));
   await p.fill('#commentBody', 'Show the control case too.');
   await p.click('#closeComment');
   assert.equal(await p.inputValue('#composer textarea'), 'draft for Rules');
-  await save(b.id, first, '# Second page', 'Revise');
+  await p.evaluate(() => getSelection().removeAllRanges());
+  await p.locator('#document').getByText('Revised current status from the local section tool.').waitFor();
+  await save(b.id, sectionRevision, '# Second page', 'Revise');
   await p.locator('#document').getByText('Second page').waitFor({ timeout: 8000 });
   await p.click('#commentPage');
   assert.match(await p.innerText('#commentTarget'), /Earlier/);
@@ -1740,8 +1777,10 @@ try {
   await p.click('#backChat');
   await p.locator('main article.assistant').last().getByText(`Read ${first}: # First page`).waitFor();
   const feedback = await p.locator('main article.user').last().innerText();
-  for (const term of [first, 'First page', 'Show the control case too.']) assert(feedback.includes(term));
+  for (const term of [first, 'The evidence sentence stays pinned.', 'Show the control case too.']) assert(feedback.includes(term));
   assert(!feedback.includes('Second page'));
+  assert.deepEqual(pageReads.at(-1), { revision: first, isCurrent: false, markdown: firstPage });
+  console.log('PASS selected Evidence survived polled Current section update and Pi read the original revision');
   assert.equal(await p.inputValue('#composer textarea'), 'draft for Rules');
   await p.click('#openArtifact');
   await p.getByText('Second page').waitFor();
@@ -2031,11 +2070,18 @@ try {
   await a.type('/probe');
   const cloneId = (await a.expect(/SESSION=[a-f0-9-]+/)).slice(8);
   assert.notEqual(cloneId, a.id);
-  await a.type('Before clone join');
+  a.reset(); await a.type('/toolprobe');
+  const cloneBeforeTurn = await a.expect(/TOOLPROBE=[01]{4}/);
+  a.reset(); await a.type('Before clone join');
   await a.expect(/Received: Before clone join — done/);
+  a.reset(); await a.type('/toolprobe');
+  const cloneAfterTurn = await a.expect(/TOOLPROBE=[01]{4}/);
   assert.deepEqual(pagePrompts.at(-1), { text: 'Before clone join', ...disconnected });
-  await a.type('/join');
+  a.reset(); await a.type('/join');
   await a.expect(/Joined Companion dashboard/);
+  a.reset(); await a.type('/toolprobe');
+  const cloneAfterJoin = await a.expect(/TOOLPROBE=[01]{4}/);
+  console.log('Clone active tool flags (link, reply, get, update):', cloneBeforeTurn, cloneAfterTurn, cloneAfterJoin);
   await card('Castle').click();
   await p.click('#openArtifact');
   await p.locator('#document').getByText('Two guards').waitFor();
@@ -2051,6 +2097,8 @@ try {
   assert.deepEqual(await prior.locator('p').allTextContents(), ['Which guard?', 'The guard on patrol.']);
   await a.type('Check inherited link');
   await a.expect(/Link rejected/);
+  assert.deepEqual(cloneAvailability.at(-1), {link:true,reply:true,get:true,update:true,guidance:true},
+    'the first connected turn restores only the configured tool selection and guidance');
   await a.type('Check inherited question');
   await a.expect(/Question rejected/);
   assert.equal(await priorButton.count(), 1);

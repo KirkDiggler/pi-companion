@@ -32,10 +32,12 @@ export async function lineage(header, dir, branch) {
     const msg = entry.message;
     if (entry.type !== 'message' || msg?.role !== 'toolResult' || msg.isError) continue;
     const match = /^(read|update)_(page|shape_map)$/.exec(msg.toolName);
-    if (!match) continue;
+    const kind = match?.[2] ?? (['list_sections', 'get_section', 'update_section'].includes(msg.toolName) ? 'page' : undefined);
+    if (!kind) continue;
     try {
       const { base } = JSON.parse(msg.content[0].text);
-      if (/^[a-f0-9]{40}$/.test(base)) pins[match[2]] = base;
+      const revision = !match && typeof base === 'string' ? base.match(/^([a-f0-9]{40}):\d+:[a-f0-9]{32}$/)?.[1] ?? base : base;
+      if (/^[a-f0-9]{40}$/.test(revision)) pins[kind] = revision;
     } catch {
       /* Never infer a revision from free text. */
     }

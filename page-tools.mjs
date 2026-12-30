@@ -1,6 +1,86 @@
 // The hub supplies the registered session ID. Tool arguments never choose a repo or file.
 import { read, save } from './artifact.mjs';
 import { parseMap } from './shape.mjs';
+import MarkdownIt from 'markdown-it';
+import { createHash } from 'node:crypto';
+
+const markdownParser = new MarkdownIt();
+
+// Only top-level Markdown headings identify sections. Descendant headings belong to
+// their parent; blockquote/list/code headings are not top-level sections.
+function sections(text) {
+  const offsets = [0];
+  for (const match of text.matchAll(/\r\n|\r|\n/g)) offsets.push(match.index + match[0].length);
+  const tokens = markdownParser.parse(text, {});
+  const headings = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.type !== 'heading_open' || token.level !== 0) continue;
+    headings.push({ index: headings.length, name: tokens[i + 1].content, level: Number(token.tag.slice(1)),
+      start: offsets[token.map[0]], body: offsets[token.map[1]] ?? text.length });
+  }
+  const open = [];
+  for (const heading of headings) {
+    while (open.length && open.at(-1).level >= heading.level) open.pop().end = heading.start;
+    open.push(heading);
+  }
+  for (const heading of open) heading.end = text.length;
+  return headings;
+}
+const metadata = ({ index, name, level }) => ({ index, name, level });
+// Bind a receipt to the session and selected heading as well as the page tip.
+const sectionBase = (session, revision, index) =>
+  `${revision}:${index}:${createHash('sha256').update(`${session}:${revision}:${index}`).digest('hex').slice(0, 32)}`;
+function selectSection(headings, args) {
+  const byName = Object.hasOwn(args, 'name'), byIndex = Object.hasOwn(args, 'index');
+  if (byName === byIndex || (byName && (typeof args.name !== 'string' || !args.name)) ||
+      (byIndex && (!Number.isSafeInteger(args.index) || args.index < 0))) throw Error('Supply exactly one section selector: name or index');
+  const matches = headings.filter((h) => byName ? h.name === args.name : h.index === args.index);
+  if (!matches.length) throw Error('Section not found');
+  if (matches.length > 1) throw Error('Ambiguous section name; use index');
+  return matches[0];
+}
+
+async function sectionTool(session, operation, args) {
+  const writing = operation === 'update_section';
+  if (writing && Object.hasOwn(args, 'revision')) throw Error('Historical sections are read-only; use get_section');
+  const historical = !writing && args.revision !== undefined;
+  if (historical && (typeof args.revision !== 'string' || !args.revision)) throw Error('Unknown revision');
+  const page = await read(session, historical ? args.revision : '');
+  const base = page.current || 'new';
+  const conflict = () => Error('Revision changed. Use get_section and reconcile before updating.');
+  if (writing && (base === 'new' || typeof args.base !== 'string' || !args.base.startsWith(base + ':'))) throw conflict();
+  const headings = sections(page.text);
+  const receipt = historical ? { revision: page.revision, isCurrent: page.revision === page.current } : { base };
+  if (operation === 'list_sections') return { ...receipt, sections: headings.map(metadata) };
+  const selected = selectSection(headings, args);
+  if (!writing) return { ...receipt, ...(!historical ? { base: sectionBase(session, base, selected.index) } : {}), ...metadata(selected), markdown: page.text.slice(selected.body, selected.end) };
+  if (args.base !== sectionBase(session, base, selected.index)) throw conflict();
+  if (typeof args.markdown !== 'string') throw Error('Expected section Markdown');
+  const needsNewline = selected.body === page.text.length && !/[\r\n]$/.test(page.text);
+  const newline = page.text.slice(0, selected.body).match(/\r\n|\r|\n/g)?.at(-1) ??
+    page.text.match(/\r\n|\r|\n/)?.[0] ?? '\n';
+  let body = args.markdown;
+  // Supply only missing separators; never rewrite the heading or adjacent section.
+  if (body && needsNewline && !/^[\r\n]/.test(body)) body = newline + body;
+  if (body && selected.end < page.text.length && !/[\r\n]$/.test(body)) body += newline;
+  const text = page.text.slice(0, selected.body) + body + page.text.slice(selected.end);
+  if (text === page.text) return { base: args.base, changed: false };
+  // Reparse to ensure the replacement did not swallow or create a peer heading.
+  const next = sections(text).find((h) => h.start === selected.start);
+  const end = selected.body + body.length;
+  const newlineLength = needsNewline ? (body.match(/^(?:\r\n|\r|\n)/)?.[0].length ?? 0) : 0;
+  if (!next || (needsNewline && !newlineLength) || next.body !== selected.body + newlineLength || next.end !== end ||
+      next.name !== selected.name || next.level !== selected.level)
+    throw Error('Replacement changes a section boundary; preserve peer headings and close fences');
+  try {
+    return { base: sectionBase(session, await save(session, base, text, args.summary), selected.index), changed: true };
+  } catch (error) {
+    if (((await read(session)).current || 'new') !== base) throw conflict();
+    throw error;
+  }
+}
+
 
 function label(value, max) {
   if (typeof value !== 'string' || !value.trim() || value.length > max || /[\x00-\x1f]/.test(value))
@@ -65,6 +145,8 @@ function draw(input) {
 }
 
 export async function artifactTool(session, operation, args = {}) {
+  if (['list_sections', 'get_section', 'update_section'].includes(operation))
+    return sectionTool(session, operation, args);
   if (!['read_page', 'update_page', 'read_shape_map', 'update_shape_map'].includes(operation))
     throw Error('Unknown artifact tool');
   const map = operation.endsWith('_shape_map');

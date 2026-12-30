@@ -1,6 +1,6 @@
 export const activityHeadings = Object.freeze(['Reviewing documentation', 'Checking configuration', 'Comparing options', 'Investigating a problem', 'Editing files', 'Running tests', 'Verifying changes']);
 const approved = new Set(activityHeadings);
-const actions = Object.freeze({ read: 'Reading a file', bash: 'Running a command', edit: 'Editing a file', write: 'Writing a file', update_page: 'Page update', update_shape_map: 'Map update' });
+const actions = Object.freeze({ read: 'Reading a file', bash: 'Running a command', edit: 'Editing a file', write: 'Writing a file', update_page: 'Page update', update_section: 'Page update', update_shape_map: 'Map update' });
 const safeTarget = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$/.test(value) && !value.endsWith(' ');
 // Only fixed action/heading labels and explicitly approved targets cross the bridge.
 export function activity({ resolveTarget } = {}) {
@@ -11,7 +11,7 @@ export function activity({ resolveTarget } = {}) {
   const pending = new Map();
   const newGroup = () => ({ heading: 'Activity', items: [] });
   const record = (text) => { recent.unshift(text); if (recent.length > 20) recent.pop(); };
-  const label = (name) => name === 'update_page' ? 'Page update' :
+  const label = (name) => (name === 'update_page' || name === 'update_section') ? 'Page update' :
     name === 'update_shape_map' ? 'Map update' : 'Tool';
   function finish(call, error, interrupted = false) {
     if (call.label !== 'Tool') {

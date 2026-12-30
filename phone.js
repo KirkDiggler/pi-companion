@@ -336,7 +336,8 @@ function chatControls(view) {
   $('#rollingNotice').hidden = !view?.rolling;
   $('#newerPending').hidden = !pending;
   $('#draft').hidden = !!pending;
-  $('#newerCount').textContent = pending ? `${pending} newer message${pending === 1 ? '' : 's'} not shown${view.hasDraft ? ' · live response hidden' : ''}` : '';
+  const newerNotice = pending ? `${pending} newer message${pending === 1 ? '' : 's'} not shown${view.hasDraft ? ' · live response hidden' : ''}` : '';
+  if ($('#newerCount').textContent !== newerNotice) $('#newerCount').textContent = newerNotice;
 }
 function appendChatPage(view, limit) {
   const end = Math.min(view.lines.length, view.end + limit);
@@ -495,6 +496,7 @@ function unpair() {
   sessionStorage.removeItem('access');
   location.replace('/');
 }
+// Forward signal to transcript so walk.mjs can identify a reconnected stream's snapshot.
 async function stream(id, signal) {
   try {
     const response = await fetch(id ? '/events/' + id : '/events', { headers: headers(), signal });

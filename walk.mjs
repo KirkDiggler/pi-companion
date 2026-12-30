@@ -82,6 +82,7 @@ if (launchTest) {
     { mode: 0o700 },
   );
 }
+let releaseActivityStream;
 const model = createServer(async (req, res) => {
   if (req.url === '/compact-hook') return model.emit('compact-hook', () => res.end());
   let input = '';
@@ -440,6 +441,14 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  if (text.startsWith('Follow activity stream ')) {
+    push({ role: 'assistant', content: text + ' started.' });
+    await new Promise((resolve) => { releaseActivityStream = resolve; });
+    push({ content: '\n\n' + 'Live stream content. '.repeat(70) + '\n\n' + text + ' complete.' });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (text === 'draw the route') {
     push({ role: 'assistant', content: 'Route\n\n```mermaid\nflowchart TD\n A[Gate] -->' });
     await sleep(1600);
@@ -656,6 +665,39 @@ try {
   await p.fill('#pin', pin);
   await p.click('#pair button[type=submit]');
   const card = (name) => p.locator('.session').filter({ hasText: name });
+  // Two sequential gated real streams: follow from the bottom, then keep a reader's position.
+  async function checkActivityFollow(client, term, name) {
+    for (const mode of ['bottom', 'reading']) {
+      if (await client.getAttribute('#activityToggle', 'aria-expanded') === 'true') await client.click('#activityToggle');
+      const prompt = `Follow activity stream ${name} ${mode}`;
+      await term.type(prompt);
+      await client.locator('#draft').getByText(prompt + ' started.').waitFor();
+      await client.evaluate(() => {
+        workActivity = { ...workActivity, recent: Array(20).fill('Tool finished') };
+        paintActivity();
+        chatBottom();
+      });
+      if (mode === 'reading') await client.evaluate(() => scrollChat(100));
+      const before = await client.evaluate(() => ({ top: chatTop(), following: chatAtBottom() }));
+      assert.equal(before.following, mode === 'bottom', `${name}: test starts in the intended scroll state`);
+      await client.click('#activityToggle');
+      if (mode === 'bottom') assert(await client.evaluate(() => chatAtBottom()), `${name}: expanding must preserve follow`);
+      else assert.equal(await client.evaluate(() => chatTop()), before.top, `${name}: expanding preserves non-bottom position`);
+      assert.equal(typeof releaseActivityStream, 'function');
+      const release = releaseActivityStream;
+      releaseActivityStream = undefined;
+      release();
+      await client.locator('main article.assistant').getByText(prompt + ' complete.', { exact: false }).waitFor();
+      if (mode === 'bottom') {
+        assert(await client.evaluate(() => chatAtBottom()), `${name}: actual streamed text must keep following`);
+        assert(await client.evaluate(() => {
+          const last = document.querySelector('#draft article') || document.querySelector('main article:last-child');
+          return last.getBoundingClientRect().bottom <= document.querySelector('#live footer').getBoundingClientRect().top + 2;
+        }), `${name}: newest streamed message must not be covered by the composer`);
+      } else assert.equal(await client.evaluate(() => chatTop()), before.top, `${name}: actual stream preserves non-bottom position`);
+    }
+    await client.click('#activityToggle');
+  }
   await card('Castle').waitFor();
   assert.equal(await p.locator('.session').count(), 1);
   assert.equal(await p.locator('#build').innerText(), release);
@@ -1002,15 +1044,24 @@ try {
   await p.locator('#draft').getByText('Received: check activity').waitFor();
   await b.expect(/check activity/);
   await p.locator('#workActivity').getByText('Pi is working').waitFor();
+  assert(await p.evaluate(() => {
+    const status = document.querySelector('#activityAnnouncement');
+    return status && status.getAttribute('role') === 'status' &&
+      !status.closest('[hidden]') && [...document.querySelectorAll('#live [role=status]')].filter((node) => !node.closest('[hidden]')).length === 1 &&
+      !document.querySelector('#activityToggle').contains(status) &&
+      status.textContent === document.querySelector('#activitySummary').textContent;
+  }), 'a standalone live status announces the visible summary');
   await p.evaluate(() => {
     window.activityMutations = 0;
-    window.activityNode = document.querySelector('#workActivity').firstChild;
+    window.activityNode = document.querySelector('#activitySummary').firstChild;
+    if (!window.activityNode || window.activityNode.nodeType !== Node.TEXT_NODE) throw Error('summary must have a real text node');
     window.activityObserver = new MutationObserver((records) => window.activityMutations += records.length);
     window.activityObserver.observe(document.querySelector('#workActivity'), { childList: true, subtree: true, characterData: true });
+    window.activityObserver.observe(document.querySelector('#activityAnnouncement'), { childList: true, subtree: true, characterData: true });
   });
   await p.locator('#draft').getByText('Received: check activity · streaming').waitFor();
   assert.equal(await p.evaluate(() => window.activityMutations), 0, 'unchanged aria-live content must not be replaced on stream updates');
-  assert(await p.evaluate(() => window.activityNode === document.querySelector('#workActivity').firstChild));
+  assert(await p.evaluate(() => window.activityNode === document.querySelector('#activitySummary').firstChild));
   await p.evaluate(() => window.activityObserver.disconnect());
   await p.fill('textarea', 'queued follow-up fixture');
   await p.click('#composer button');
@@ -1162,9 +1213,9 @@ try {
   await wide.screenshot({ path: '.superpowers/desktop-map.png' });
   // A real failed synthetic update must not block selection or drafts in split view.
   await b.type('Exercise activity failure');
-  await wide.locator('#workActivity').getByText('Page update failed').waitFor();
+  await wide.locator('#activitySummary').getByText(/Page update failed/).waitFor();
   await b.expect(/Activity fixture finished/);
-  assert(!/private fixture/.test(await wide.locator('#workActivity').innerText()));
+  assert(!/private fixture/.test(await wide.locator('#workActivity').textContent()));
   await wide.locator('.shape [data-anchor="reader"]').click();
   const connection = wide.locator('.shape [data-anchor="document--reader"]');
   await connection.focus();
@@ -1172,7 +1223,15 @@ try {
   assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
   assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
   assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  await checkActivityFollow(wide, b, 'wide');
+  const widePosition = await wide.evaluate(() => { scrollChat(100); return chatTop(); });
+  await wide.click('#activityToggle');
+  assert.equal(await wide.getAttribute('#activityToggle', 'aria-expanded'), 'true');
+  assert.equal(await wide.evaluate(() => chatTop()), widePosition);
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
   await wide.screenshot({ path: '.superpowers/desktop-map-activity.png' });
+  await wide.click('#activityToggle');
+  assert.equal(await wide.getAttribute('#activityToggle', 'aria-expanded'), 'false');
   await wide.evaluate(() => transcript({ activity: {
     active: Array.from({ length: 80 }, (_, i) => `Tool ${i + 1}`), latest: 'Page update failed',
   } }));
@@ -1670,11 +1729,11 @@ try {
   await p.click('#backChat');
   await p.locator('#workActivity').getByText('Latest observed · Map updated', { exact: true }).waitFor();
   await a.type('Exercise activity failure');
-  await p.locator('#workActivity').getByText('Page update failed').waitFor();
-  assert(!/private fixture/.test(await p.locator('#workActivity').innerText()));
+  await p.locator('#activitySummary').getByText('Page update failed').waitFor();
+  assert(!/private fixture/.test(await p.locator('#workActivity').textContent()));
   await a.expect(/Activity fixture finished/);
   await a.type('Exercise activity unchanged');
-  await p.locator('#workActivity').getByText('Page unchanged').waitFor();
+  await p.locator('#activitySummary').getByText('Page unchanged').waitFor();
   await a.expect(/Activity fixture finished/);
   // Observe the real roster stream throughout a tool call: only changes to card state
   // should broadcast, while the session stream continues to show activity.
@@ -1700,14 +1759,16 @@ try {
   });
   await p.waitForFunction(() => window.rosterEvents.length > 0);
   await a.type('Exercise activity unknown');
-  await p.locator('#workActivity').getByText(/Working · Page update [0-9]+/).waitFor();
+  await p.locator('#activitySummary').getByText(/1 activity in progress/).waitFor();
+  await p.click('#activityToggle');
+  await p.locator('#activityDetails').getByText(/Working · Page update [0-9]+/).waitFor();
   await p.evaluate(() => {
     connected = false;
     paintActivity();
   });
-  await p.locator('#workActivity').getByText('Connection lost · activity not visible until reconnect', { exact: true }).waitFor();
+  await p.locator('#workActivity').getByText('Connection lost · activity unavailable', { exact: true }).waitFor();
   await p.evaluate(() => { connected = true; paintActivity(); });
-  await p.locator('#workActivity').getByText('Page update outcome unknown').waitFor({ timeout: 9000 });
+  await p.locator('#activityDetails').getByText('Page update outcome unknown', { exact: true }).first().waitFor({ timeout: 9000 });
   await a.expect(/Activity fixture finished/);
   await p.waitForFunction(() => window.rosterEvents.length > 1 && !window.rosterEvents.at(-1).find((s) => s.name === 'Castle').running);
   const rosterEvents = await p.evaluate(async () => {
@@ -1718,9 +1779,39 @@ try {
   for (let i = 1; i < rosterEvents.length; i++)
     assert.notDeepEqual(rosterEvents[i], rosterEvents[i - 1], 'unchanged card state must not rebroadcast');
   await p.setViewportSize({ width: 320, height: 700 });
+  await checkActivityFollow(p, a, 'phone');
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await p.locator('#workActivity').scrollIntoViewIfNeeded();
-  await p.screenshot({ path: '.superpowers/activity.png' });
+  await p.click('#activityToggle');
+  await p.fill('#composer textarea', 'activity draft retained');
+  const beforeToggle = await p.evaluate(() => chatTop());
+  await p.click('#activityToggle');
+  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'false');
+  assert.equal(await p.inputValue('#composer textarea'), 'activity draft retained');
+  assert.equal(await p.evaluate(() => chatTop()), await p.evaluate((before) => Math.min(before, document.documentElement.scrollHeight - innerHeight), beforeToggle), 'scroll stays put unless clamped at the new bottom');
+  await p.screenshot({ path: '.superpowers/activity-collapsed-320.png' });
+  await p.locator('#activityToggle').focus();
+  await p.locator('#activityToggle').press('Enter');
+  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'true');
+  assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert(await p.locator('#activityDetails li').first().evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'expanded recent activity is visible above the composer');
+  await p.screenshot({ path: '.superpowers/activity-expanded-320.png' });
+  // Replay untrusted state, then restore the real session snapshot; only fixed labels may render.
+  await p.click('#activityToggle');
+  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'false');
+  const activitySnapshot = await p.evaluate(() => structuredClone(workActivity));
+  await p.evaluate(() => transcript({ activity: { active: ['Tool 1', 'secret tool /private'], latest: 'private result', recent: ['Tool finished', 'private result', 'Page updated'] } }));
+  assert(!/private/.test(await p.locator('#workActivity').textContent()));
+  assert.equal(await p.locator('#activityAnnouncement').textContent(), '1 activity in progress');
+  await p.evaluate((saved) => transcript({ activity: saved }), activitySnapshot);
+  await p.click('#sessions');
+  await card('Rules').click();
+  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'false');
+  assert(!/Page update outcome unknown/.test(await p.locator('#workActivity').textContent()), 'other session does not inherit activity');
+  await p.click('#sessions');
+  await card('Castle').click();
+  await p.waitForFunction(() => document.querySelector('#composer textarea').value === 'activity draft retained');
+  await p.fill('#composer textarea', '');
   await p.setViewportSize({ width: 390, height: 820 });
   console.log('PASS activity Map updated, Page failure, unchanged and lost acknowledgement unknown, safe labels and 320px screenshot');
   // The Pi clone copies its branch but gets a new session ID. Enrollment must still be explicit.

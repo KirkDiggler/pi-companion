@@ -60,12 +60,14 @@ window.addEventListener('message', (event) => {
     frame.closest('main') &&
     !$('#live').hidden &&
     chatAtBottom();
+  const anchor = follow ? undefined : captureMediaAnchor(frame);
   if (event.data?.failed) {
     frame.nextElementSibling.open = true;
     frame.remove();
   } else if (Number.isFinite(event.data?.height))
     frame.height = Math.min(680, Math.max(50, event.data.height + 4));
   if (follow) chatBottom();
+  else restoreMediaAnchor(anchor);
 });
 // One unsent thought per session per tab. Only the explicit send goes to Pi.
 let pageRevision,

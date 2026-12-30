@@ -1,0 +1,380 @@
+// Disposable offline synthetic browser walk: no Pi session, service, or user data.
+import { chromium } from 'playwright-core';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+const files = new Map(Object.entries({ '/':'index.html', '/phone.js':'phone.js', '/page.js':'page.js', '/map.js':'map.js', '/board.js':'board.js', '/map.css':'map.css', '/markdown.js':'node_modules/markdown-it/dist/browser/markdown-it.umd.min.js' }));
+const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', headless: true, args: ['--disable-background-networking'] });
+try {
+  const context = await browser.newContext({ viewport: { width: 1000, height: 700 }, serviceWorkers: 'block' });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url()), file = files.get(url.pathname);
+    if (url.origin === 'http://probe.invalid' && url.pathname === '/diagram') return route.fulfill({contentType:'text/html', body:`<script>onmessage = e => { if (e.data === 'settle') parent.postMessage({height: 600}, '*'); }<\/script>`});
+    if (url.origin !== 'http://probe.invalid' || !file) return route.abort();
+    const type = file.endsWith('.html') ? 'text/html' : file.endsWith('.css') ? 'text/css' : 'text/javascript';
+    return route.fulfill({ status: 200, contentType: type, body: readFileSync(file) });
+  });
+  await context.addInitScript(ids => {
+    if (window.top !== window || location.origin !== 'http://probe.invalid') return;
+    sessionStorage.setItem('access', 'synthetic');
+    const native = fetch.bind(window), streams = {};
+    window.synthetic = { streams, histories: {}, emit(id, data) { streams[id].enqueue(new TextEncoder().encode(JSON.stringify(data) + '\n')); }, close(id) { streams[id].close(); } };
+    window.fetch = async (url, options) => {
+      const path = new URL(url, location.href).pathname;
+      if (path === '/events' || path.startsWith('/events/')) {
+        const id = path.split('/')[2];
+        return new Response(new ReadableStream({ start(c) {
+          if (!id) c.enqueue(new TextEncoder().encode(JSON.stringify({ sessions: ids.map((id, i) => ({ id, name: 'Synthetic ' + i, running: false, waiting: false })), version: 'test', work: [] }) + '\n'));
+          else { streams[id] = c; c.enqueue(new TextEncoder().encode(JSON.stringify({ history: window.synthetic.histories[id] || [], waiting: false }) + '\n')); }
+        }}), { status: 200, headers: { 'X-Companion-Device': 'synthetic' } });
+      }
+      if (path === '/activity') return new Response(null, { status: 204 });
+      return native(url, options);
+    };
+  }, ids);
+  const errors = [];
+  context.on('page', opened => opened.on('pageerror', e => errors.push(String(e))));
+  const page = await context.newPage();
+  const history = Array.from({ length: 2000 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `Message ${i} with **markdown**` }));
+  const ref = { questionId: 'q', revision: 'a'.repeat(40), panel: 'p', anchor: 'a', name: 'Old point' };
+  history[0] = { role: 'user', text: 'Oldest map question', mapQuestion: ref, inherited: true };
+  history[1] = { role: 'assistant', text: 'Oldest map answer', mapReply: {...ref, replyId: 'r'}, inherited: true };
+  history[2] = { role: 'assistant', text: 'Prior map link', mapLink: {source:{...ref, replyId:'r'}, revision:'b'.repeat(40), panel:'p', anchor:'a', name:'New point'} };
+  await page.goto('http://probe.invalid/', { waitUntil: 'load' });
+  await page.evaluate(({ids, history}) => { synthetic.histories[ids[0]] = history; synthetic.histories[ids[1]] = Array.from({length:120}, (_, i) => ({role:'user',text:'Other session ' + i})); location.hash = ids[0]; }, {ids, history});
+  await page.waitForFunction(() => document.querySelectorAll('main article').length > 0);
+  assert.equal(await page.locator('main article').count(), 50);
+  assert.equal(await page.locator('main article').first().innerText().then(s => s.includes('Message 1950')), true);
+  assert.equal(await page.evaluate(() => views.get(active).refs.some(ref => ref.body === 'Oldest map question')), true);
+  await page.evaluate(() => { mapDoc = { revision: 'a'.repeat(40) }; sheet = { id: 'p' }; focusItem = { id: 'a' }; showThread(); });
+  assert.match(await page.locator('#threads').innerText(), /Oldest map question/);
+  assert.match(await page.locator('#threads').innerText(), /Oldest map answer/);
+  await page.evaluate(() => { mapDoc = { revision: 'b'.repeat(40) }; showThread(); });
+  assert.match(await page.locator('#threads').innerText(), /Prior exchange/);
+  assert.match(await page.locator('#threads').innerText(), /Oldest map answer/);
+  await page.fill('#composer textarea', 'unsent draft');
+  await page.evaluate(() => scrollTo(0, 300));
+  const anchor = await page.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
+  await page.locator('#loadEarlier').evaluate(el => el.click());
+  assert.equal(await page.locator('main article').count(), 100);
+  assert(Math.abs((await page.locator('main article').nth(50).evaluate(el => el.getBoundingClientRect().top)) - anchor) < 3, 'prepend preserves reading anchor');
+  await page.evaluate(id => synthetic.emit(id, {append:{role:'assistant',text:'Concurrent append'},waiting:false}), ids[0]);
+  await page.locator('#loadNewer').waitFor();
+  await page.locator('#loadNewer').evaluate(el => el.click());
+  await page.getByText('Concurrent append').waitFor();
+  await page.evaluate(id => { synthetic.histories[id].push({role:'assistant',text:'Concurrent append'}, {role:'user',text:'While disconnected'}); synthetic.close(id); }, ids[0]);
+  await page.waitForFunction(() => document.querySelector('#newerCount').textContent.includes('1 newer'), null, {timeout:7000});
+  await page.locator('#loadNewer').evaluate(el => el.click());
+  await page.getByText('While disconnected').waitFor();
+  assert.equal(await page.locator('main article').count(), 102);
+  assert.equal(await page.getByText('Concurrent append').count(), 1);
+  assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  await page.evaluate(id => location.hash = id, ids[1]);
+  await page.getByText('Other session 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('main article').count(), 50);
+  await page.setViewportSize({ width: 1280, height: 700 });
+  await page.evaluate(() => { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; });
+  const splitAnchor = await page.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
+  await page.locator('#loadEarlier').evaluate(el => el.click());
+  assert(Math.abs((await page.locator('main article').nth(50).evaluate(el => el.getBoundingClientRect().top)) - splitAnchor) < 3, 'split pane anchor survives prepend');
+  await page.locator('#loadEarlier').evaluate(el => el.click());
+  assert.equal(await page.locator('main article').count(), 120);
+  assert.equal(await page.locator('#loadEarlier').isHidden(), true);
+  assert.match(await page.locator('main article').first().innerText(), /Other session 0/);
+  await page.evaluate(id => { synthetic.histories[id].push({role:'assistant',text:'While away'}); location.hash = id; }, ids[0]);
+  await page.locator('#loadNewer').waitFor();
+  await page.locator('#loadNewer').evaluate(el => el.click());
+  await page.getByText('While away').waitFor();
+  assert.equal(await page.locator('main article').count(), 103);
+  assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  // A changed branch must be explicit and must not keep stale messages as current.
+  await page.evaluate(() => transcript({ history: [{role:'user',text:'Replacement branch'}], waiting:false }));
+  assert.equal(await page.locator('#historyNotice').count(), 1, 'history change notice belongs to visible chat');
+  assert.equal(await page.locator('#historyNotice').isVisible(), true);
+  assert.match(await page.locator('#historyNotice').innerText(), /history changed/i);
+  await page.evaluate(() => { transcript({history:[{role:'user',text:'Replacement branch'}],waiting:false}); navigate(); });
+  assert.equal(await page.locator('#historyNotice').isVisible(), true, 'notice persists through replay and navigation');
+  await page.locator('#dismissHistoryNotice').click();
+  assert.equal(await page.locator('#historyNotice').isHidden(), true);
+  assert.equal(await page.locator('main article').count(), 1);
+  assert.equal(await page.locator('main').innerText().then(s => s.includes('Concurrent append')), false);
+  assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  // Check the empty, exact-page and one-over-page boundaries.
+  for (const length of [0, 50, 51]) {
+    await page.evaluate(length => { transcript({history:[],waiting:false}); transcript({history:Array.from({length}, (_, i) => ({role:'user',text:'Boundary '+i})),waiting:false}); }, length);
+    assert.equal(await page.locator('main article').count(), Math.min(length, 50));
+    assert.equal(await page.locator('#loadEarlier').isHidden(), length <= 50);
+    if (length) assert.match(await page.locator('main article').first().innerText(), new RegExp('Boundary ' + Math.max(0, length - 50) + '$', 'm'));
+  }
+  // A formerly empty replay is still an initial open, not an unbounded catch-up.
+  await page.evaluate(() => { transcript({history:[],waiting:false}); transcript({history:synthetic.histories[active].slice(0, 2000),waiting:false}); });
+  assert.equal(await page.locator('main article').count(), 50, 'empty replay then long snapshot stays bounded');
+  assert.match(await page.locator('main article').first().innerText(), /Message 1950/);
+  await page.evaluate(() => { window.keptArticle = document.querySelector('main article'); scrollTo(0, 250); });
+  const heldTop = await page.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
+  const gap = Array.from({length:1000}, (_, i) => ({role:'assistant',text:'Gap ' + i}));
+  await page.evaluate(gap => transcript({history: views.get(active).lines.concat(gap),waiting:false}), gap);
+  assert(await page.locator('main article').count() <= 100, 'large reconnect does not render unbounded gap');
+  assert.equal(await page.evaluate(() => document.querySelector('main article') === window.keptArticle), true);
+  assert(Math.abs((await page.locator('main article').first().evaluate(el => el.getBoundingClientRect().top)) - heldTop) < 3, 'reconnect retains reading anchor');
+  assert.equal(await page.locator('#loadNewer').isVisible(), true);
+  assert.match(await page.locator('main article').last().innerText(), /Gap 49/);
+  assert.match(await page.locator('#newerCount').innerText(), /950 newer/);
+  await page.locator('#loadNewer').evaluate(el => el.click());
+  assert.match(await page.locator('main article').last().innerText(), /Gap 99/);
+  assert.match(await page.locator('#newerCount').innerText(), /900 newer/);
+  assert(await page.locator('main article').count() <= 150, 'explicit catch-up is paged');
+  assert.equal(await page.evaluate(() => document.querySelector('main article') === window.keptArticle), true);
+  await page.locator('#jumpLatest').evaluate(el => el.click());
+  assert.equal(await page.locator('main article').count(), 50);
+  assert.match(await page.locator('main article').last().innerText(), /Gap 999/);
+  assert.equal(await page.locator('#loadEarlier').isVisible(), true);
+  assert.equal(await page.locator('#loadNewer').isHidden(), true);
+  // A reader away from the bottom keeps their existing context.
+  await page.evaluate(() => scrollTo(0, 250));
+  assert.equal(await page.evaluate(() => chatAtBottom()), false);
+  await page.evaluate(() => { for (let i = 0; i < 300; i++) transcript({append:{role:'assistant',text:'Live '+i},waiting:false}); });
+  assert(await page.locator('main article').count() <= 100, 'live auto-render has a bounded budget');
+  assert.equal(await page.locator('#loadNewer').isVisible(), true);
+  await page.evaluate(() => transcript({draft:{role:'assistant',text:'Draft behind a gap'},waiting:false}));
+  assert.equal(await page.locator('#draft').isHidden(), true, 'draft is not presented ahead of missing messages');
+  assert.match(await page.locator('#newerCount').innerText(), /250 newer.*live response hidden/);
+  await page.evaluate(() => { window.keptMain = document.querySelector('main'); synthetic.histories[active] = views.get(active).lines.slice(); });
+  await page.evaluate(id => location.hash = id, ids[1]);
+  await page.getByText('Other session 119', {exact:false}).waitFor();
+  await page.evaluate(id => location.hash = id, ids[0]);
+  await page.waitForFunction(() => active === '11111111-1111-4111-8111-111111111111' && loaded);
+  assert.equal(await page.evaluate(() => document.querySelector('main') === window.keptMain), true, 'session restore reuses loaded nodes');
+  assert.match(await page.locator('#newerCount').innerText(), /250 newer/);
+  await page.locator('#jumpLatest').evaluate(el => el.click());
+  assert.match(await page.locator('main article').last().innerText(), /Live 299/);
+  await page.locator('#loadEarlier').evaluate(el => el.click());
+  assert.match(await page.locator('main article').first().innerText(), /Live 200/);
+  assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  assert.deepEqual(errors, []);
+  console.log('PASS synthetic 2k transcript: bounded rendering, old map index, pagination anchor, append, replay, drafts and session isolation');
+  // A full window with an existing backlog must not roll when the reader returns to the bottom.
+  const backlog = await context.newPage();
+  await backlog.goto('http://probe.invalid/', {waitUntil:'load'});
+  await backlog.evaluate(id => { synthetic.histories[id] = Array.from({length:100}, (_, i) => ({role:'user',text:'Backlog baseline '+i})); location.hash = id; }, ids[0]);
+  await backlog.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+  await backlog.evaluate(() => {
+    chatBottom();
+    for (let i=0; i<50; i++) transcript({append:{role:'assistant',text:'Backlog fill '+i},waiting:false});
+    scrollTo(0, 200);
+    window.backlogFirst = document.querySelector('main article');
+    transcript({history:views.get(active).lines.concat(Array.from({length:10}, (_, i) => ({role:'assistant',text:'Backlog gap '+i}))),waiting:false});
+  });
+  assert.equal(await backlog.locator('main article').count(), 100);
+  assert.equal(await backlog.evaluate(() => document.querySelector('main article') === backlogFirst), true);
+  assert.match(await backlog.locator('#newerCount').innerText(), /10 newer/);
+  await backlog.evaluate(() => { chatBottom(); transcript({append:{role:'assistant',text:'Backlog final'},waiting:false}); });
+  assert.equal(await backlog.evaluate(() => document.querySelector('main article') === backlogFirst), true, 'existing backlog prevents rolling even at bottom');
+  assert.match(await backlog.locator('#newerCount').innerText(), /11 newer/);
+  // Observe the status region during real streamed drafts: unchanged text must not
+  // trigger mutations, but changes to the draft state and pending count must.
+  await backlog.evaluate(() => {
+    window.statusChanges = [];
+    window.statusObserver = new MutationObserver(() => statusChanges.push(document.querySelector('#newerCount').textContent));
+    statusObserver.observe(document.querySelector('#newerCount'), {childList:true, characterData:true, subtree:true});
+  });
+  await backlog.evaluate(id => synthetic.emit(id, {draft:{role:'assistant',text:'First streamed draft'},waiting:false}), ids[0]);
+  await backlog.waitForFunction(() => document.querySelector('#draft').textContent.includes('First streamed draft'));
+  assert.match(await backlog.locator('#newerCount').innerText(), /11 newer.*live response hidden/);
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 1, 'draft visibility change updates status');
+  await backlog.evaluate(id => synthetic.emit(id, {draft:{role:'assistant',text:'Second streamed draft'},waiting:false}), ids[0]);
+  await backlog.waitForFunction(() => document.querySelector('#draft').textContent.includes('Second streamed draft'));
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 1, 'unchanged status is not rewritten during streaming');
+  await backlog.evaluate(id => synthetic.emit(id, {append:{role:'assistant',text:'Next pending'},waiting:false}), ids[0]);
+  await backlog.waitForFunction(() => document.querySelector('#newerCount').textContent.includes('12 newer'));
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 2, 'changed pending count updates status');
+  await backlog.locator('#jumpLatest').evaluate(el => el.click());
+  assert.equal(await backlog.locator('#newerCount').textContent(), '');
+  assert.equal(await backlog.evaluate(() => statusChanges.length), 3, 'catch-up clears status');
+  await backlog.close();
+  // Verify prepend correction independently of native anchoring in both layouts,
+  // while the earlier checks also cover coexistence with native anchoring.
+  for (const split of [false, true]) {
+    const prepend = await context.newPage();
+    if (split) await prepend.setViewportSize({width:1280,height:700});
+    await prepend.goto('http://probe.invalid/', {waitUntil:'load'});
+    await prepend.evaluate(id => {
+      document.documentElement.style.overflowAnchor = 'none';
+      chatScroll.style.overflowAnchor = 'none';
+      synthetic.histories[id] = Array.from({length:120}, (_, i) => ({role:'user',text:'Prepend baseline '+i}));
+      location.hash = id;
+    }, ids[0]);
+    await prepend.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+    await prepend.evaluate(split => {
+      if (split) { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; }
+      else scrollTo(0, 300);
+    }, split);
+    const top = await prepend.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
+    await prepend.locator('#loadEarlier').evaluate(el => el.click());
+    assert.equal(await prepend.locator('main article').count(), 100);
+    assert(Math.abs(await prepend.locator('main article').nth(50).evaluate(el => el.getBoundingClientRect().top) - top) < 3, `prepend correction without native anchoring (split=${split})`);
+    await prepend.close();
+  }
+  console.log('PASS explicit backlog, status mutations and prepend without native anchoring');
+  // A live follower must keep seeing final messages, without unbounded DOM growth.
+  const live = await context.newPage();
+  await live.goto('http://probe.invalid/', {waitUntil:'load'});
+  await live.evaluate(id => { synthetic.histories[id] = Array.from({length:50}, (_, i) => ({role:'user',text:'Live baseline '+i})); location.hash = id; }, ids[0]);
+  await live.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+  await live.evaluate(() => { chatBottom(); for (let i = 0; i < 200; i++) transcript({append:{role:'assistant',text:'Following live '+i}, draft:{role:'assistant',text:'Streaming draft'},waiting:false}); transcript({append:{role:'assistant',text:'Final after draft'},waiting:false}); });
+  assert(await live.locator('main article').count() <= 100, 'following does not grow the DOM without bound');
+  assert.match(await live.locator('main article').last().innerText(), /Final after draft/, 'live final remains visible');
+  assert.equal(await live.locator('#loadNewer').isHidden(), true);
+  assert.equal(await live.locator('#loadEarlier').isVisible(), true);
+  assert.equal(await live.locator('#rollingNotice').isVisible(), true);
+  await live.locator('#loadEarlier').evaluate(el => el.click());
+  assert.equal(await live.locator('main article').count(), 150, 'rolled-away messages are available in order');
+  assert.match(await live.locator('main article').first().innerText(), /Following live 51/);
+  await live.evaluate(() => { chatBottom(); transcript({draft:{role:'assistant',text:'Draft after loading history'},waiting:false}); });
+  assert.equal(await live.locator('#draft').isVisible(), true, 'draft remains visible after paging');
+  await live.evaluate(() => transcript({append:{role:'assistant',text:'After manually loading history'},waiting:false}));
+  assert.equal(await live.locator('main article').count(), 150, 'explicitly expanded capacity remains 150');
+  assert.match(await live.locator('main article').first().innerText(), /Following live 52/);
+  assert.match(await live.locator('main article').last().innerText(), /After manually loading history/);
+  assert.equal(await live.locator('#loadNewer').isHidden(), true);
+  await live.locator('#loadEarlier').evaluate(el => el.click());
+  assert.match(await live.locator('main article').first().innerText(), /Following live 2/);
+  await live.evaluate(() => {
+    chatBottom();
+    const last = document.querySelector('main article:last-child');
+    const range = document.createRange(); range.selectNodeContents(last);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+    window.firstBeforeSelection = document.querySelector('main article');
+    transcript({append:{role:'assistant',text:'During selection'},waiting:false});
+  });
+  assert.equal(await live.evaluate(() => document.querySelector('main article') === window.firstBeforeSelection), true, 'selection blocks eviction');
+  assert.match(await live.locator('#newerCount').innerText(), /1 newer/);
+  await live.evaluate(() => getSelection().removeAllRanges());
+  await live.locator('#loadNewer').evaluate(el => el.click());
+  await live.evaluate(() => { chatBottom(); viewer.showModal(); window.firstBeforeViewer = document.querySelector('main article'); transcript({append:{role:'assistant',text:'During viewer'},waiting:false}); });
+  assert.equal(await live.evaluate(() => document.querySelector('main article') === window.firstBeforeViewer && viewer.open), true, 'open viewer blocks eviction');
+  assert.match(await live.locator('#newerCount').innerText(), /1 newer/);
+  await live.evaluate(() => viewer.close());
+  await live.close();
+  console.log('PASS bounded live following, streamed draft and final response');
+  // Reconnect with a small delta must not turn a full live window into a backlog.
+  const rejoining = await context.newPage();
+  await rejoining.goto('http://probe.invalid/', {waitUntil:'load'});
+  await rejoining.evaluate(id => { synthetic.histories[id] = Array.from({length:100}, (_, i) => ({role:'user',text:'Reconnect baseline '+i})); location.hash = id; }, ids[0]);
+  await rejoining.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+  await rejoining.evaluate(() => { chatBottom(); for (let i=0; i<50; i++) transcript({append:{role:'assistant',text:'Before reconnect '+i},waiting:false}); synthetic.histories[active] = views.get(active).lines.concat({role:'assistant',text:'Missed during reconnect'}); synthetic.close(active); });
+  await rejoining.getByText('Missed during reconnect').waitFor({timeout:7000});
+  assert.equal(await rejoining.locator('main article').count(), 100);
+  assert.equal(await rejoining.locator('#loadNewer').isHidden(), true);
+  await rejoining.evaluate(() => transcript({draft:{role:'assistant',text:'Draft after reconnect'},waiting:false}));
+  assert.equal(await rejoining.locator('#draft').isVisible(), true);
+  await rejoining.evaluate(() => transcript({append:{role:'assistant',text:'Final after reconnect'},waiting:false}));
+  assert.match(await rejoining.locator('main article').last().innerText(), /Final after reconnect/);
+  await rejoining.locator('#loadEarlier').evaluate(el => el.click());
+  assert.equal(await rejoining.locator('main article').count(), 150);
+  await rejoining.evaluate(() => { chatBottom(); synthetic.histories[active] = views.get(active).lines.concat(...Array.from({length:3}, (_, i) => ({role:'assistant',text:'Missed expanded reconnect '+i}))); synthetic.close(active); });
+  await rejoining.getByText('Missed expanded reconnect 2').waitFor({timeout:7000});
+  for (let i=0; i<3; i++) assert.equal(await rejoining.getByText('Missed expanded reconnect '+i).count(), 1);
+  assert.equal(await rejoining.locator('main article').count(), 150, 'expanded capacity survives reconnect');
+  await rejoining.evaluate(id => synthetic.emit(id, {append:{role:'assistant',text:'Concurrent after reconnect'},waiting:false}), ids[0]);
+  await rejoining.getByText('Concurrent after reconnect').waitFor();
+  assert.equal(await rejoining.getByText('Concurrent after reconnect').count(), 1);
+  assert.equal(await rejoining.locator('main article').count(), 150);
+  await rejoining.evaluate(() => { window.beforeLargeGap = document.querySelector('main article'); const more = Array.from({length:1000}, (_, i) => ({role:'assistant',text:'Large bottom gap '+i})); transcript({history:views.get(active).lines.concat(more),draft:{role:'assistant',text:'Gap draft'},waiting:false}); });
+  assert.equal(await rejoining.locator('main article').count(), 150, 'large reconnect stays bounded even at bottom');
+  assert.equal(await rejoining.evaluate(() => document.querySelector('main article') === window.beforeLargeGap), true);
+  assert.match(await rejoining.locator('#newerCount').innerText(), /1000 newer/);
+  assert.equal(await rejoining.locator('#draft').isHidden(), true);
+  await rejoining.close();
+  // Catch up with Load newer, then continue following at the expanded capacity.
+  const newer = await context.newPage();
+  await newer.goto('http://probe.invalid/', {waitUntil:'load'});
+  await newer.evaluate(id => { synthetic.histories[id] = Array.from({length:200}, (_, i) => ({role:'user',text:'Newer baseline '+i})); location.hash = id; }, ids[0]);
+  await newer.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+  await newer.evaluate(() => { scrollTo(0, 200); const gap = Array.from({length:100}, (_, i) => ({role:'assistant',text:'Newer gap '+i})); transcript({history:views.get(active).lines.concat(gap),waiting:false}); });
+  assert.match(await newer.locator('#newerCount').innerText(), /50 newer/);
+  await newer.evaluate(() => chatBottom());
+  await newer.locator('#loadNewer').evaluate(el => el.click());
+  assert.equal(await newer.locator('main article').count(), 150);
+  await newer.evaluate(() => transcript({draft:{role:'assistant',text:'Draft after newer'},waiting:false}));
+  assert.equal(await newer.locator('#draft').isVisible(), true);
+  await newer.evaluate(() => transcript({append:{role:'assistant',text:'Final after newer'},waiting:false}));
+  assert.equal(await newer.locator('main article').count(), 150);
+  assert.match(await newer.locator('main article').last().innerText(), /Final after newer/);
+  assert.equal(await newer.locator('#loadNewer').isHidden(), true);
+  await newer.close();
+  // Never evict an article that is still visible, even at the bottom.
+  const visible = await context.newPage();
+  await visible.goto('http://probe.invalid/', {waitUntil:'load'});
+  await visible.evaluate(id => { synthetic.histories[id] = Array.from({length:50}, (_, i) => ({role:'user',text:'Visible baseline '+i})); location.hash = id; }, ids[0]);
+  await visible.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+  await visible.evaluate(() => {
+    chatBottom(); for(let i=0; i<50; i++) transcript({append:{role:'assistant',text:'Visible append '+i},waiting:false});
+    const [first, ...rest] = document.querySelectorAll('main article');
+    first.style.height = '4000px';
+    for (const el of rest) Object.assign(el.style, {height:'1px', padding:'0', margin:'0', border:'0', overflow:'hidden'});
+    chatBottom(); window.visibleFirst = first;
+  });
+  assert.equal(await visible.evaluate(() => chatAtBottom() && visibleFirst.getBoundingClientRect().bottom > document.querySelector('header').getBoundingClientRect().bottom), true);
+  await visible.evaluate(() => transcript({append:{role:'assistant',text:'Must wait'},waiting:false}));
+  assert.equal(await visible.evaluate(() => document.querySelector('main article') === visibleFirst), true);
+  assert.match(await visible.locator('#newerCount').innerText(), /1 newer/);
+  await visible.close();
+  // Delayed media above a prepended reading anchor, with and without native anchoring.
+  for (const split of [false, true]) for (const nativeAnchor of [false, true]) for (const moved of [false, true]) {
+    const media = await context.newPage();
+    if (split) await media.setViewportSize({width:1280,height:700});
+    await media.goto('http://probe.invalid/', {waitUntil:'load'});
+    await media.evaluate(({id, nativeAnchor, split}) => {
+      const lines = Array.from({length:100}, (_, i) => ({role:'user',text:'Media test '+i}));
+      lines[48] = {role:'assistant',text:'```mermaid\ngraph TD; A-->B;\n```'};
+      lines[49] = {role:'user',image:'33333333-3333-4333-8333-333333333333',text:'Delayed photo'};
+      synthetic.histories[id] = lines;
+      const original = window.fetch;
+      window.fetch = (url, options) => {
+        if (String(url).startsWith('/artifact/')) return Promise.resolve(Response.json({revision:null,current:null,revisions:[],text:'# Test page'}));
+        if (!String(url).startsWith('/image/')) return original(url, options);
+        return new Promise(resolve => { window.releasePhoto = async () => {
+          const canvas = document.createElement('canvas'); canvas.width = 400; canvas.height = 500;
+          const blob = await new Promise(done => canvas.toBlob(done, 'image/png'));
+          resolve(new Response(blob, {status:200, headers:{'Content-Type':'image/png'}}));
+        }; });
+      };
+      if (!nativeAnchor) { document.documentElement.style.overflowAnchor = 'none'; document.querySelector('#chatScroll').style.overflowAnchor = 'none'; }
+      location.hash = id + (split ? '/page' : '');
+    }, {id:ids[0], nativeAnchor, split});
+    await media.waitForFunction(() => document.querySelectorAll('main article').length === 50);
+    if (split) await media.waitForFunction(() => !document.querySelector('#workspace').hidden && splitView());
+    await media.evaluate(split => { if (split) document.querySelector('#chatScroll').scrollTop = 100; else scrollTo(0, 100); }, split);
+    const originalTop = await media.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
+    await media.locator('#loadEarlier').evaluate(el => el.click());
+    // Simulate a media request begun while the prepended content was visible.
+    await media.evaluate(() => {
+      const photo = document.querySelector('main .photo');
+      if (!window.releasePhoto) { observer.unobserve(photo); loadImage(photo); }
+      document.querySelector('main iframe.diagram').loading = 'eager';
+    });
+    await media.waitForFunction(() => typeof window.releasePhoto === 'function');
+    await media.waitForTimeout(200);
+    assert(Math.abs((await media.locator('main article').nth(50).evaluate(el => el.getBoundingClientRect().top)) - originalTop) < 3, 'media prepend retains original anchor');
+    if (moved) await media.evaluate(() => scrollChat(chatTop() + 500));
+    const stableTop = await media.evaluate(() => {
+      const top = splitView() ? chatScroll.getBoundingClientRect().top : document.querySelector('header').getBoundingClientRect().bottom;
+      window.mediaReadingAnchor = [...document.querySelectorAll('main article')].find(el => el.getBoundingClientRect().bottom > top + 2);
+      return window.mediaReadingAnchor.getBoundingClientRect().top;
+    });
+    const settledTop = () => media.evaluate(() => window.mediaReadingAnchor.getBoundingClientRect().top);
+    await media.evaluate(() => window.releasePhoto());
+    await media.locator('main article .photo img').waitFor();
+    await media.waitForTimeout(100);
+    assert(Math.abs((await settledTop()) - stableTop) < 3, `photo settle preserves anchor (split=${split}, native=${nativeAnchor}, moved=${moved})`);
+    await media.locator('iframe.diagram').evaluate(el => el.contentWindow.postMessage('settle', '*'));
+    await media.waitForFunction(() => document.querySelector('iframe.diagram')?.height === '604');
+    await media.waitForTimeout(100);
+    assert(Math.abs((await settledTop()) - stableTop) < 3, `diagram settle preserves anchor (split=${split}, native=${nativeAnchor}, moved=${moved})`);
+    await media.close();
+  }
+  console.log('PASS delayed photo and Mermaid prepend anchors in both layouts, with and without native scroll anchoring');
+  assert.deepEqual(errors, [], 'all synthetic browser pages completed without uncaught errors');
+  await context.close();
+} finally { await browser.close(); }

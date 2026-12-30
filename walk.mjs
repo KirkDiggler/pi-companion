@@ -1238,14 +1238,23 @@ try {
   await wide.setViewportSize({ width: 1280, height: 800 });
   // Reconnect the real session stream while the conversation is hidden.
   await wide.evaluate(async () => {
-    const history = new Promise((resolve) => {
-      const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
-      observer.observe(document.querySelector('main'), { childList: true });
-    });
     chatStream.abort();
-    chatStream = new AbortController();
-    stream(active, chatStream.signal);
-    await Promise.race([history, new Promise((_, reject) => setTimeout(() => reject(Error('session reconnect timed out')), 6000))]);
+    const controller = (chatStream = new AbortController());
+    const original = transcript;
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        transcript = (data, signal) => {
+          try { return original(data); }
+          finally { if (signal === controller.signal && Array.isArray(data.history)) resolve(); }
+        };
+        timer = setTimeout(() => reject(Error('new session snapshot timed out')), 6000);
+        stream(active, controller.signal);
+      });
+    } finally {
+      clearTimeout(timer);
+      transcript = original;
+    }
   });
   await wide.click('#focusWorkspace');
   assert.deepEqual(await wide.evaluate(() => window.hiddenChatReads), [], 'hidden conversation dimensions are never read');

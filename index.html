@@ -133,6 +133,9 @@
         margin: auto;
         padding: 0 16px;
       }
+      #loadEarlier { display: block; margin: 12px auto; }
+      #historyChange, #newerPending, #rollingNotice { flex-wrap: wrap; font-size: 13px; }
+      #historyChange button, #newerPending button { padding: 7px 10px; }
       #workActivity {
         width: min(100%, 850px);
         margin: 10px auto;
@@ -682,11 +685,22 @@
     <div id="workarea">
     <div id="live" hidden>
       <div id="chatScroll">
+        <button id="loadEarlier" type="button" hidden>Load earlier messages</button>
         <main></main>
         <div id="draft"></div>
       </div>
       <div id="workActivity" role="status" aria-live="polite" hidden></div>
       <footer>
+        <div id="rollingNotice" class="row" role="status" hidden>Following latest · earlier messages moved out of view; use Load earlier messages to return.</div>
+        <div id="historyChange" class="row" hidden>
+          <span id="historyNotice" role="status"></span>
+          <button id="dismissHistoryNotice" type="button">Dismiss</button>
+        </div>
+        <div id="newerPending" class="row" hidden>
+          <span id="newerCount" role="status"></span>
+          <button id="loadNewer" type="button">Load newer messages</button>
+          <button id="jumpLatest" type="button">Jump to latest (replace displayed messages)</button>
+        </div>
         <div id="attachment" class="row" hidden>
           <img alt="Selected photo preview" />
           <small>Send to this session’s model and shared chat.</small>

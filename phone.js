@@ -49,6 +49,7 @@ async function loadImage(button) {
     await img.decode();
     if (!images.has(button)) return;
     const follow = chatAtBottom();
+    const anchor = captureMediaAnchor(button);
     button.replaceChildren(img);
     button.disabled = false;
     button.onclick = () => {
@@ -59,8 +60,13 @@ async function loadImage(button) {
       viewer.showModal();
     };
     if (follow && $('#live').contains(button) && !$('#live').hidden) chatBottom();
+    else restoreMediaAnchor(anchor);
   } catch {
+    const follow = chatAtBottom();
+    const anchor = captureMediaAnchor(button);
     button.textContent = 'Image unavailable';
+    if (follow && $('#live').contains(button) && !$('#live').hidden) chatBottom();
+    else restoreMediaAnchor(anchor);
   }
 }
 function appendPhoto(container, id, text) {
@@ -261,6 +267,29 @@ function scrollChat(top) {
 function chatBottom() {
   if (chatVisible()) scrollChat(splitView() ? chatScroll.scrollHeight : document.body.scrollHeight);
 }
+// Hold the currently visible article when media above it settles. Read the
+// position after layout as well: native scroll anchoring may already compensate.
+function captureMediaAnchor(media) {
+  const main = $('main');
+  if (!chatVisible() || !main.contains(media)) return;
+  const bounds = splitView() ? chatScroll.getBoundingClientRect() :
+    { top: Math.max(0, $('header').getBoundingClientRect().bottom), bottom: innerHeight };
+  const rect = main.getBoundingClientRect();
+  const x = Math.max(0, Math.min(innerWidth - 1, rect.left + rect.width / 2));
+  let anchor;
+  // Sampling the visible pane stays bounded even when the reader loaded many pages.
+  for (let y = Math.max(0, bounds.top) + 2; y < Math.min(innerHeight, bounds.bottom); y += 20) {
+    const article = document.elementFromPoint(x, y)?.closest('article');
+    if (article && main.contains(article)) { anchor = article; break; }
+  }
+  if (!anchor || !(media.compareDocumentPosition(anchor) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+  return { anchor, top: anchor.getBoundingClientRect().top };
+}
+function restoreMediaAnchor(saved) {
+  if (!saved?.anchor.isConnected || !chatVisible()) return;
+  const delta = saved.anchor.getBoundingClientRect().top - saved.top;
+  if (delta) scrollChat(chatTop() + delta);
+}
 chatScroll.addEventListener('scroll', () => { if (splitView() && chatVisible()) chatPosition = chatScroll.scrollTop; });
 $('#workspace').addEventListener('scroll', () => { if (splitView()) workspacePosition = $('#workspace').scrollTop; });
 window.addEventListener('scroll', () => {
@@ -296,26 +325,154 @@ $('#focusWorkspace').onclick = () => {
     chatScroll.scrollTop = views.get(active).position ?? chatPosition;
   }
 };
+const chatPageSize = 50;
+const autoChatLimit = 100;
+function chatControls(view) {
+  $('#loadEarlier').hidden = !view?.lines || view.start === 0;
+  const notice = view?.historyNotice || '';
+  $('#historyChange').hidden = !notice;
+  if ($('#historyNotice').textContent !== notice) $('#historyNotice').textContent = notice;
+  const pending = view?.lines ? view.lines.length - view.end : 0;
+  $('#rollingNotice').hidden = !view?.rolling;
+  $('#newerPending').hidden = !pending;
+  $('#draft').hidden = !!pending;
+  const newerNotice = pending ? `${pending} newer message${pending === 1 ? '' : 's'} not shown${view.hasDraft ? ' · live response hidden' : ''}` : '';
+  if ($('#newerCount').textContent !== newerNotice) $('#newerCount').textContent = newerNotice;
+}
+function appendChatPage(view, limit) {
+  const end = Math.min(view.lines.length, view.end + limit);
+  const fragment = document.createDocumentFragment();
+  for (const line of view.lines.slice(view.end, end)) fragment.append(render(line));
+  $('main').append(fragment);
+  view.end = end;
+}
+function autoCatchUp(view, follow, wasCaughtUp) {
+  const pending = view.lines.length - view.end;
+  const limit = Math.max(autoChatLimit, view.capacity || 0);
+  const count = view.end - view.start;
+  const amount = Math.min(chatPageSize, pending);
+  let room = Math.max(0, limit - count);
+  const selection = document.getSelection();
+  const selecting = selection && !selection.isCollapsed &&
+    ($('main').contains(selection.anchorNode) || $('main').contains(selection.focusNode));
+  const needed = Math.max(0, amount - room);
+  // Only roll a small new delta for a caught-up follower, and only when every
+  // evicted article is fully above the visible pane. Existing backlogs and big
+  // reconnect gaps remain explicit; active reading/selection is never trimmed.
+  if (needed && pending <= chatPageSize && wasCaughtUp && follow && !viewer.open && !selecting) {
+    const top = splitView() ? chatScroll.getBoundingClientRect().top :
+      Math.max(0, $('header').getBoundingClientRect().bottom);
+    let node = $('main').firstElementChild;
+    let safe = true;
+    for (let i = 0; i < needed; i++) {
+      if (!node || node.getBoundingClientRect().bottom > top) { safe = false; break; }
+      node = node.nextElementSibling;
+    }
+    if (safe) {
+      for (let i = 0; i < needed; i++) {
+        const first = $('main').firstElementChild;
+        clearImages(first);
+        first.remove();
+      }
+      view.start += needed;
+      view.rolling = true;
+      room += needed;
+    }
+  }
+  if (room) appendChatPage(view, Math.min(amount, room));
+}
+$('#loadEarlier').onclick = () => {
+  const view = views.get(active);
+  if (!view?.lines || !view.start) return;
+  const first = $('main').firstElementChild;
+  const before = first?.getBoundingClientRect().top;
+  const start = Math.max(0, view.start - chatPageSize);
+  const fragment = document.createDocumentFragment();
+  for (const line of view.lines.slice(start, view.start)) fragment.append(render(line));
+  $('main').prepend(fragment);
+  view.start = start;
+  view.capacity = Math.max(autoChatLimit, view.capacity || 0, view.end - view.start);
+  view.rolling = false;
+  chatControls(view);
+  if (first && chatVisible()) scrollChat(chatTop() + first.getBoundingClientRect().top - before);
+};
+$('#dismissHistoryNotice').onclick = () => {
+  const view = views.get(active);
+  if (!view) return;
+  delete view.historyNotice;
+  chatControls(view);
+};
+$('#loadNewer').onclick = () => {
+  const view = views.get(active);
+  if (!view?.lines || view.end >= view.lines.length) return;
+  const follow = chatAtBottom();
+  appendChatPage(view, chatPageSize);
+  view.capacity = Math.max(autoChatLimit, view.capacity || 0, view.end - view.start);
+  chatControls(view);
+  if (follow) chatBottom();
+};
+$('#jumpLatest').onclick = () => {
+  const view = views.get(active);
+  if (!view?.lines || view.end >= view.lines.length) return;
+  // Explicitly replace the displayed window; all earlier lines remain available above.
+  clearImages($('main'));
+  view.capacity = autoChatLimit;
+  view.rolling = false;
+  view.start = Math.max(0, view.lines.length - chatPageSize);
+  view.end = view.start;
+  $('main').replaceChildren();
+  appendChatPage(view, chatPageSize);
+  chatControls(view);
+  chatBottom();
+};
 function transcript(data) {
   const follow = chatAtBottom();
+  const view = views.get(active);
+  let replaced = false;
   if (data.history || data.append) {
     const { history, append } = updateThreads(data);
     if (history) {
-      clearImages($('#live'));
-      $('main').replaceChildren(...history.map((line) => render(line)));
+      const previous = view.lines;
+      const extendsPrevious = previous?.length && previous.length <= history.length &&
+        previous.every((line, i) => JSON.stringify(line) === JSON.stringify(history[i]));
+      view.lines = history;
+      if (extendsPrevious) {
+        // Keep the mounted window, including a reader's position. Catch-up is bounded;
+        // the rest remains available through explicit controls.
+        autoCatchUp(view, follow, view.end === previous.length);
+      } else {
+        if (previous?.length)
+          view.historyNotice = 'Conversation history changed. Showing the current branch.';
+        clearImages($('main'));
+        view.capacity = autoChatLimit;
+        view.rolling = false;
+        view.start = Math.max(0, history.length - chatPageSize);
+        view.end = view.start;
+        $('main').replaceChildren();
+        appendChatPage(view, chatPageSize);
+        replaced = true;
+      }
     }
-    if (append) $('main').append(render(append));
+    if (append) {
+      view.lines ||= [];
+      view.start ??= 0;
+      view.end ??= 0;
+      const wasCaughtUp = view.end === view.lines.length;
+      view.lines.push(append);
+      autoCatchUp(view, follow, wasCaughtUp);
+    }
   }
   if ($('#draft .photo')) clearImages($('#draft'));
   $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
+  view.hasDraft = !!data.draft;
+  chatControls(view);
   loaded = true;
   workActivity = data.activity;
   waiting = data.waiting;
   controls();
   if (chatVisible()) {
-    const view = views.get(active);
-    if (data.history) scrollChat(view.position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
-    else if (follow) chatBottom();
+    if (data.history && replaced) scrollChat(view.position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
+    else if (follow && view.end === view.lines?.length) chatBottom();
   }
 }
 function unpair() {
@@ -323,6 +480,7 @@ function unpair() {
   sessionStorage.removeItem('access');
   location.replace('/');
 }
+// Forward signal to transcript so walk.mjs can identify a reconnected stream's snapshot.
 async function stream(id, signal) {
   try {
     const response = await fetch(id ? '/events/' + id : '/events', { headers: headers(), signal });
@@ -351,7 +509,7 @@ async function stream(id, signal) {
             if (id === active) artifactChanged(data.artifactChanged);
             continue;
           }
-          transcript(data);
+          transcript(data, signal);
           continue;
         }
         const reconnect = !connected;
@@ -360,7 +518,10 @@ async function stream(id, signal) {
         $('#build').textContent = data.version;
         drawBoard(data.work || []);
         if (reconnect || (active && !selected())) navigate();
-        for (const key of views.keys()) if (!roster.some((s) => s.id === key)) views.delete(key);
+        for (const [key, view] of views) if (!roster.some((s) => s.id === key)) {
+          if (view.main) clearImages(view.main);
+          views.delete(key);
+        }
         paintRoster();
       }
     }
@@ -393,15 +554,19 @@ function navigate() {
   const changed = active !== next;
   if (active && chatVisible()) views.get(active).position = chatTop();
   if (changed) {
-    clearImages();
+    if (active && views.has(active)) views.get(active).main = $('main');
+    clearImages($('#draft'));
+    if (viewer.open) viewer.close();
     chatStream?.abort();
     loaded = waiting = false;
     workActivity = undefined;
     active = next;
-    $('main').replaceChildren();
     $('#draft').replaceChildren();
     if (active && !views.has(active)) views.set(active, { text: '', result: '' });
     const view = views.get(active);
+    $('main').replaceWith(view?.main || document.createElement('main'));
+    if (view) view.main = $('main');
+    chatControls(view);
     $('textarea').value = view?.text || '';
     showAttachment();
     $('#result').textContent = view?.result || '';

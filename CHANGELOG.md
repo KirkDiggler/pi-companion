@@ -4,6 +4,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Keep selected Page text and its original revision available for feedback when an update arrives. The latest Page waits until the selection and feedback dialog are clear.
+
 - Send or follow up from the message field with Ctrl+Enter; Enter and Shift+Enter still add new lines.
 - Use Pi’s current active selection each run when restoring Companion Page, Map, dispatch and activity tools and adding their guidance, rather than retaining the first run’s selection. While connected, an earlier handler’s prompt-only removal of an active Companion tool may be re-added; dispatch still requires separate opt-in.
 - Group observed session actions under optional fixed public focus headings, with progress, failure and explicit Page/Map unknowns. Current focus clears between turns; recent outcomes remain in memory while sharing. File target labels are off by default and can be explicitly configured locally for exact read/edit/write paths. A disconnected view is last known, and activity is neither complete nor durable.

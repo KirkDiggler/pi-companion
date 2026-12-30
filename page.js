@@ -72,7 +72,18 @@ window.addEventListener('message', (event) => {
 // One unsent thought per session per tab. Only the explicit send goes to Pi.
 let pageRevision,
   currentRevision,
+  deferredPage,
   highlighted = '';
+function pageSelection() {
+  const s = window.getSelection();
+  return s && page.contains(s.anchorNode) && page.contains(s.focusNode) ? s.toString().trim() : '';
+}
+function releaseDeferredPage() {
+  if (!deferredPage || commentDialog.open || pageSelection()) return;
+  const doc = deferredPage;
+  deferredPage = undefined;
+  paint(doc);
+}
 const commentDialog = $('#commentDialog');
 function commentControls() {
   const view = views.get(active),
@@ -105,9 +116,8 @@ function commentControls() {
 }
 document.addEventListener('selectionchange', () => {
   if (workspace.hidden || mode !== 'page' || commentDialog.open) return;
-  const s = window.getSelection();
-  highlighted =
-    s && page.contains(s.anchorNode) && page.contains(s.focusNode) ? s.toString().trim() : '';
+  highlighted = pageSelection();
+  releaseDeferredPage();
   commentControls();
 });
 // Keep the selection when a pointer moves focus to the action button.
@@ -136,6 +146,7 @@ $('#closeComment').onclick = () => commentDialog.close();
 commentDialog.onclose = () => {
   $('#commentQuote').textContent = '';
   $('#commentBody').value = '';
+  releaseDeferredPage();
 };
 $('#discardComment').onclick = () => {
   delete views.get(active).comment;
@@ -174,6 +185,18 @@ $('#sendComment').onclick = async () => {
   }
 };
 function paint(doc, panel, anchor) {
+  // Replacing the Markdown DOM destroys a live browser selection. Hold the newest
+  // whole revision until the reader clears it or finishes the open composer.
+  if (mode === 'page' && pageRevision && doc.revision !== pageRevision &&
+      (pageSelection() || commentDialog.open)) {
+    deferredPage = doc;
+    currentRevision = doc.current;
+    $('#edition').textContent = 'New revision available · viewing earlier version';
+    $('#latest').hidden = false;
+    commentControls();
+    return;
+  }
+  deferredPage = undefined;
   const number = doc.revisions.length - doc.revisions.findIndex((entry) => entry.id === doc.revision);
   const latest = doc.revision === doc.current;
   $('#latest').hidden = latest;
@@ -237,6 +260,7 @@ function artifactChanged(kind) {
   refresh('');
 }
 function showPage(id, section, revision, changed, panel, anchor) {
+  deferredPage = undefined;
   clearTimeout(timer);
   request?.abort();
   list.hidden = true;

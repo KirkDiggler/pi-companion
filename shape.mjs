@@ -1,5 +1,7 @@
 // Import only the shape-map vocabulary. Never serve the author's HTML, scripts or CSS.
+import { randomUUID } from 'node:crypto';
 import { parse } from 'parse5';
+import { resolveExchange, resolveQuestion } from './map-chat.mjs';
 import { read, save } from './artifact.mjs';
 const attr = (n, k) => n?.attrs?.find((a) => a.name === k)?.value || '';
 const kids = (n) => n?.childNodes || [];
@@ -132,6 +134,12 @@ export async function loadMap(session, revision = '') {
 function refuse(status, message) {
   throw Object.assign(Error(message), { status });
 }
+function selection(doc, panel, anchor) {
+  const sheet = doc.panels.find((p) => p.id === panel),
+    item = sheet?.items.find((i) => i.id === anchor);
+  if (!item) refuse(404, 'Unknown map selection.');
+  return { sheet, item, name: item.name + (item.label ? ' · ' + item.label : '') };
+}
 export async function point(session, revision, request) {
   const { panel, anchor, kind, text: body } = request || {};
   if (
@@ -145,18 +153,83 @@ export async function point(session, revision, request) {
   const doc = await loadMap(session, revision).catch(() =>
     refuse(404, 'Unknown revision for this session.'),
   );
-  const sheet = doc.panels.find((p) => p.id === panel),
-    item = sheet?.items.find((i) => i.id === anchor);
-  if (!item) refuse(404, 'Unknown map selection.');
+  const { sheet, item, name } = selection(doc, panel, anchor);
   if (kind === 'decision' && doc.current !== revision)
     refuse(409, 'The map changed. Review the current drawing before deciding.');
-  const context = item.from ? sheet.items.filter((i) => i.id === item.from || i.id === item.to) : [item];
+  const context = item.from
+    ? sheet.items.filter((i) => i.id === item.from || i.id === item.to)
+    : [item];
+  const reference = kind === 'question' ? ` · questionId: ${randomUUID()}` : '';
   return [
-    `Map ${kind} · ${revision} / ${panel} / ${anchor}`,
+    `Map ${kind} · ${revision} / ${panel} / ${anchor}${reference}`,
     `${doc.title} · ${sheet.title}`,
-    item.name + (item.label ? ' · ' + item.label : ''),
+    name,
     ...context.map((n) => n.name + ' — ' + n.fields.join('; ')),
     '',
     body.trim(),
   ].join('\n');
+}
+
+// A question may have been asked on an earlier drawing. Never substitute today's selection.
+async function checkOriginal(session, { revision, panel, anchor, name }, drawings = new Map()) {
+  if (!drawings.has(revision)) drawings.set(revision, loadMap(session, revision));
+  const doc = await drawings.get(revision);
+  if (selection(doc, panel, anchor).name !== name)
+    throw Error('Unknown map selection for this question.');
+}
+
+// A copied branch is evidence for display, never permission to address the parent's IDs.
+export async function restoreMapHistory(session, history, lineage) {
+  const branches = new Map(),
+    drawings = new Map(),
+    restored = [];
+  for (const { inheritedFrom, line } of history) {
+    if (!inheritedFrom || !lineage?.pins.shape_map || !lineage.ancestors.includes(inheritedFrom))
+      continue;
+    if (!branches.has(inheritedFrom)) branches.set(inheritedFrom, []);
+    branches.get(inheritedFrom).push(line);
+  }
+  for (const entry of history) {
+    if (!entry.inheritedFrom) {
+      restored.push(entry);
+      continue;
+    }
+    const branch = branches.get(entry.inheritedFrom);
+    if (!branch) continue;
+    const { line } = entry;
+    const source = line.mapReply || line.mapLink?.source;
+    try {
+      if (source) {
+        const reply = resolveExchange(branch, source.questionId, source.replyId);
+        if (!Object.keys(reply).every((key) => source[key] === reply[key])) continue;
+        await checkOriginal(session, source, drawings);
+      }
+      if (!line.mapReply) await checkOriginal(session, line.mapQuestion || line.mapLink, drawings);
+      restored.push({ ...line, inherited: true });
+    } catch {
+      // Keep the original question as ordinary transcript text if its map is unavailable.
+      if (entry.fallback) restored.push(entry.fallback);
+    }
+  }
+  return restored;
+}
+
+export async function replyToMapQuestion(session, history, { questionId, answer }) {
+  if (typeof answer !== 'string' || !answer.trim() || answer.length > 4000)
+    throw Error('Enter a map answer of up to 4000 characters.');
+  const question = resolveQuestion(history, questionId);
+  await checkOriginal(session, question);
+  return { ...question, session, replyId: randomUUID(), answer: answer.trim() };
+}
+
+export async function linkMapExchange(session, history, { questionId, replyId, revision, panel, anchor }) {
+  const source = resolveExchange(history, questionId, replyId);
+  await checkOriginal(session, source);
+  const doc = await loadMap(session);
+  if (!revision || revision !== doc.current)
+    throw Error('Use read_shape_map and select a point on the current revision.');
+  if (revision === source.revision) throw Error('Choose an exchange from an earlier drawing.');
+  const { name } = selection(doc, panel, anchor);
+  // Pin IDs, not a summary. The browser quotes the two original lines from this branch.
+  return { session, source, revision, panel, anchor, name };
 }

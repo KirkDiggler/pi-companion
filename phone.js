@@ -196,14 +196,16 @@ function paintRoster() {
 }
 function transcript(data) {
   const follow = innerHeight + scrollY >= document.documentElement.scrollHeight - 100;
-  if (data.history) {
-    clearImages($('#live'));
-    $('main').replaceChildren(...data.history.map((line) => render(line)));
+  if (data.history || data.append) {
+    const { history, append } = updateThreads(data);
+    if (history) {
+      clearImages($('#live'));
+      $('main').replaceChildren(...history.map((line) => render(line)));
+    }
+    if (append) $('main').append(render(append));
   }
-  if (data.append) $('main').append(render(data.append));
   if ($('#draft .photo')) clearImages($('#draft'));
   $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
-  if (data.history || data.append) updateThreads(data);
   loaded = true;
   waiting = data.waiting;
   controls();

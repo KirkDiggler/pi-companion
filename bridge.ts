@@ -2,12 +2,26 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { joinHub, listenLines, write } from './local.mjs';
 import { lineage } from './lineage.mjs';
+import { linkTool, mapLine, questionType, replyTool, resolveExchange, resolveQuestion } from './map-chat.mjs';
 import { readFileSync } from 'node:fs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';
 
-type Line = { role: 'user' | 'assistant'; text: string; image?: string };
-function line(message: any): Line | undefined {
+type MapPoint = { revision: string; panel: string; anchor: string; name: string };
+type MapQuestion = MapPoint & { questionId: string };
+type MapReply = MapQuestion & { replyId: string };
+type Line = {
+  role: 'user' | 'assistant';
+  text: string;
+  image?: string;
+  mapQuestion?: MapQuestion;
+  mapReply?: MapReply;
+  mapLink?: MapPoint & { source: MapReply };
+};
+function line(message: any, session: string): Line | undefined {
+  return mapLine(message, session) ?? ordinaryLine(message);
+}
+function ordinaryLine(message: any): Line | undefined {
   // Pi persists successful tool results on the branch. Never interpret chat text as a path.
   if (message.role === 'toolResult' && message.toolName === 'share_image' && !message.isError) {
     const image = message.details?.attachment;
@@ -89,6 +103,15 @@ export default function (pi: ExtensionAPI) {
     leave(ctx);
   });
   pi.on('session_tree', (_, ctx) => leave(ctx));
+  // Pi still rejects prompts while it awaits session_compact handlers. After success,
+  // release on observed idle or the next run (including pre-run automatic compaction).
+  let manualCompaction = false;
+  pi.on('session_before_compact', ({ reason }) => {
+    manualCompaction = reason === 'manual';
+  });
+  pi.on('session_compact_failed', ({ reason }) => {
+    if (reason === 'manual') manualCompaction = false;
+  });
   pi.on('session_info_changed', (event, ctx) => {
     if (socket) write(socket, { name: event.name?.trim() || name(ctx) });
   });
@@ -102,7 +125,7 @@ export default function (pi: ExtensionAPI) {
     'ui_prompt_start',
     'ui_prompt_end',
   ] as const) {
-    pi.on(key, (event: any) => {
+    pi.on(key, (event: any, ctx) => {
       if (!socket) return;
       let append: Line | undefined;
       switch (event.type) {
@@ -127,11 +150,11 @@ export default function (pi: ExtensionAPI) {
           tools.delete(event.toolCallId);
           break;
         case 'message_update':
-          draft = line(event.message);
+          draft = line(event.message, ctx.sessionManager.getSessionId());
           break;
         case 'message_end':
           draft = undefined;
-          append = line(event.message);
+          append = line(event.message, ctx.sessionManager.getSessionId());
           break;
       }
       write(socket, { state: { ...state(), append } });
@@ -175,6 +198,29 @@ export default function (pi: ExtensionAPI) {
       parameters: Type.Object({ ...changes, markdown: Type.String() }),
     },
     {
+      name: replyTool,
+      label: 'Answer map question',
+      description:
+        'Use this to answer a Map question beside the original selection in Companion. Copy its exact questionId. Give a plain-text answer, not an approval. Ordinary chat does not attach to the question.',
+      parameters: Type.Object({
+        questionId: Type.String(),
+        answer: Type.String({ minLength: 1, maxLength: 4000 }),
+      }),
+    },
+    {
+      name: linkTool,
+      label: 'Link prior map exchange',
+      description:
+        'Select one earlier question and reply as read-only context, not a new answer or approval. Copy questionId and replyId from reply_to_map_question. From read_shape_map use base as revision, a panels[].id as panel and its items[].id as anchor. Never infer a link from reused IDs.',
+      parameters: Type.Object({
+        questionId: Type.String(),
+        replyId: Type.String(),
+        revision: Type.String({ pattern: '^[a-f0-9]{40}$' }),
+        panel: Type.String(),
+        anchor: Type.String(),
+      }),
+    },
+    {
       name: 'read_shape_map',
       label: 'Read session map',
       description:
@@ -209,7 +255,30 @@ export default function (pi: ExtensionAPI) {
       ...definition,
       async execute(_id, args, signal, _progress, ctx) {
         if (signal?.aborted || !shared(ctx)) throw Error('No active Companion session.');
+        if (definition.name === replyTool || definition.name === linkTool) {
+          const session = ctx.sessionManager.getSessionId();
+          const history = ctx.sessionManager.getBranch().map((entry) =>
+            mapLine(entry.type === 'message' ? entry.message : entry, session),
+          );
+          if (definition.name === linkTool) resolveExchange(history, args.questionId, args.replyId);
+          else resolveQuestion(history, args.questionId);
+        }
         const text = await contribute({ artifact: { operation: definition.name, args } });
+        if (definition.name === replyTool) {
+          const mapReply = JSON.parse(text);
+          const { questionId, replyId, answer } = mapReply;
+          return {
+            content: [{ type: 'text', text: JSON.stringify({ questionId, replyId, answer }) }],
+            details: { mapReply },
+          };
+        }
+        if (definition.name === linkTool) {
+          const mapLink = JSON.parse(text);
+          return {
+            content: [{ type: 'text', text: 'Linked prior exchange as context only.' }],
+            details: { mapLink },
+          };
+        }
         if (definition.name === 'share_image') {
           const attachment = JSON.parse(text);
           const caption = attachment.caption.replace(/[\s\[\]]+/g, ' ').trim() || 'Image';
@@ -231,8 +300,10 @@ export default function (pi: ExtensionAPI) {
   const names = new Set([...artifacts.map((tool) => tool.name), ...dispatchTools]);
   let permitted: string[] | undefined;
   pi.on('before_agent_start', (event, ctx) => {
+    manualCompaction = false;
     const prompt = event.systemPromptOptions;
     permitted ??= prompt.selectedTools.filter((name) => names.has(name));
+    delete prompt.sections.companion_map;
     if (!shared(ctx)) {
       prompt.selectedTools = prompt.selectedTools.filter((name) => !names.has(name));
       delete prompt.sections.companion_page;
@@ -243,6 +314,8 @@ export default function (pi: ExtensionAPI) {
     for (const name of permitted)
       if ((dispatchEnabled || !dispatchTools.has(name)) && !prompt.selectedTools.includes(name))
         prompt.selectedTools.push(name);
+    if (permitted.includes(replyTool) && permitted.includes(linkTool))
+      prompt.sections.companion_map = `Answer a Map question with ${replyTool} and its exact questionId; ordinary chat does not attach. To carry a selected exchange to a revised drawing, use ${linkTool} with its questionId and replyId as historical context, not a new answer or approval. Inherited exchanges are read-only.`;
     if (!permitted.includes('update_page')) return;
     prompt.sections.companion_page = `This session is shared with Pi Companion. Proactively maintain its living Page during ordinary work, without waiting to be asked. Once the goal is clear and whenever a meaningful decision, finding, artifact, blocker, verification or handoff changes the picture, read_page then update_page before your final reply. Capture important state before a known context handoff. Skip small talk, routine progress and unchanged content. Do not send extra chat messages or start background work.
 For work with multiple goals, show the intended outcome, how to tell each goal is met, verified progress and the next batch. Surface decisions needed from the user: say what each question blocks and what would unblock it. Keep independent authorized work moving without asking for routine confirmation. Respect requested pauses and approval boundaries. Do not imply work continues while idle.
@@ -397,7 +470,9 @@ When showing a local screenshot or mockup to the user, use share_image with its 
         else if (event.notice) ctx.ui.notify(event.notice, 'info');
         if (!event.request) return;
         let result;
-        if (waiting) result = [409, 'Answer the prompt in the terminal'];
+        if (manualCompaction && ctx.isIdle()) manualCompaction = false;
+        if (manualCompaction) result = [503, 'Pi is compacting this session. Retry when it finishes.'];
+        else if (waiting) result = [409, 'Answer the prompt in the terminal'];
         else if (event.photo && !ctx.model?.input.includes('image'))
           result = [409, 'Choose an image-capable model in Pi before sending photos.'];
         else
@@ -409,7 +484,17 @@ When showing a local screenshot or mockup to the user, use share_image with its 
                   { type: 'image' as const, mimeType: 'image/webp', data: event.photo.data },
                 ]
               : event.text;
-            pi.sendUserMessage(content, { deliverAs: 'followUp', expandPromptTemplates: false });
+            if (event.question)
+              pi.sendMessage(
+                {
+                  customType: questionType,
+                  content: event.text,
+                  display: true,
+                  details: { session: manager.getSessionId() },
+                },
+                { deliverAs: 'followUp', triggerTurn: true },
+              );
+            else pi.sendUserMessage(content, { deliverAs: 'followUp', expandPromptTemplates: false });
             result = [202, busy ? 'Submitted as follow-up' : 'Submitted'];
           } catch {
             result = [503, 'Could not submit to Pi'];
@@ -418,8 +503,9 @@ When showing a local screenshot or mockup to the user, use share_image with its 
       });
       const history = [];
       for (const entry of branch) {
-        if (entry.type !== 'message') continue;
-        const item = line(entry.message);
+        if (entry.type !== 'message' && entry.type !== 'custom_message') continue;
+        const message = entry.type === 'message' ? entry.message : entry;
+        const item = mapLine(message, manager.getSessionId(), source) ?? ordinaryLine(message);
         if (item) history.push(item);
       }
       write(peer, {

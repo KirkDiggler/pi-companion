@@ -11,7 +11,8 @@ import { read, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
 import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
-import { loadMap, point } from './shape.mjs';
+import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
+import { linkTool, replyTool } from './map-chat.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -41,14 +42,14 @@ async function upload(id, text, bytes, authorized) {
   if (!target) return [410, 'Session disconnected'];
   const key = await storeImage(target.session, bytes);
   const result = authorized()
-    ? await send(id, text, { id: key, data: bytes.toString('base64') })
+    ? await send(id, text, { photo: { id: key, data: bytes.toString('base64') } })
     : [401, 'Unlock Companion again.'];
   // An interrupted acknowledgement is ambiguous: keep the copy for eventual history.
   if ([401, 409, 410, 503].includes(result[0]) && !result[1].includes('Check delivery'))
     await discardImage(target.session, key);
   return result;
 }
-function send(id, text, photo) {
+function send(id, text, { photo, question } = {}) {
   const target = sessions.get(id);
   if (!target) return [410, 'Session disconnected'];
   const request = randomUUID();
@@ -63,7 +64,7 @@ function send(id, text, photo) {
       resolve(result);
     }
     pending.set(request, { id, finish });
-    write(target.socket, { request, text, photo });
+    write(target.socket, { request, text, photo, question });
   });
 }
 function stop() {
@@ -99,7 +100,7 @@ function register(socket, hello) {
     socket,
     session: hello.session,
     name: hello.name,
-    history: hello.history,
+    history: hello.history.filter((line) => !line.inheritedFrom),
     state: hello.state,
   };
   const kickoff = hello.launched && !hello.history.length ? board.claim(entry) : undefined;
@@ -111,15 +112,21 @@ function register(socket, hello) {
   clearTimeout(startup);
   if (kickoff) entry.name = board.assigned(entry).view.gap.issue;
   // The first Page request (including an agent's read_page) must never race recovery.
-  entry.ready = inherit(entry.session, hello.lineage).then(
-    () => true,
-    () => {
-      write(socket, {
-        notice: 'Artifact inheritance failed. Reconnect before editing the Page or Shape Map.',
-      });
-      return false;
-    },
-  );
+  const initial = entry.history.length;
+  entry.ready = inherit(entry.session, hello.lineage).then(async () => {
+    if (initial !== hello.history.length) {
+      const restored = await restoreMapHistory(entry.session, hello.history, hello.lineage);
+      // Preserve live messages received during recovery, including on an already-open stream.
+      entry.history = restored.concat(entry.history.slice(initial));
+      if (sessions.has(id)) phone.broadcast({ history: entry.history, ...entry.state }, id);
+    }
+    return true;
+  }).catch(() => {
+    write(socket, {
+      notice: 'Artifact inheritance failed. Reconnect before editing the Page or Shape Map.',
+    });
+    return false;
+  });
   sessions.set(id, entry);
   if (!phone) {
     phone = dashboard(socket);
@@ -261,7 +268,11 @@ const server = createServer((socket) => {
       const job =
         operation === 'share_image'
           ? shareImage(entry.session, args)
-          : readySession(entry.id).then((session) => artifactTool(session, operation, args));
+          : readySession(entry.id).then((session) => {
+              if (operation === replyTool) return replyToMapQuestion(session, entry.history, args);
+              if (operation === linkTool) return linkMapExchange(session, entry.history, args);
+              return artifactTool(session, operation, args);
+            });
       job
         .then((result) => {
           write(socket, { ack: msg.contribution, notice: JSON.stringify(result) });

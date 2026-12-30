@@ -3,6 +3,7 @@ import { chromium } from 'playwright-core';
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, copyFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { sampleGap, workspace } from './fixture.mjs';
 import { createServer as tcpServer } from 'node:net';
@@ -17,7 +18,11 @@ process.env.COMPANION_HOME = root + '/pages';
 const launchTest = process.env.DISPATCH_WALK === '1';
 const starts = [];
 const pagePrompts = [];
-let imageReceipt;
+let imageReceipt, firstQuestionId, firstRevision;
+const secondQuestion = 'Can I share a <draft> preview?',
+  mapAnswer = 'The reader opens the published copy.\nEdits to <draft> stay separate.',
+  laterAnswer = 'A later clarification for the first drawing only.',
+  missingQuestionId = '11111111-1111-4111-8111-111111111111';
 const pageCalls = [
   ['read_page', {}],
   [
@@ -78,13 +83,14 @@ if (launchTest) {
   );
 }
 const model = createServer(async (req, res) => {
+  if (req.url === '/compact-hook') return model.emit('compact-hook', () => res.end());
   let input = '';
   for await (const b of req) input += b;
   const data = JSON.parse(input);
   const content = data.messages.at(-1).content;
   const text = typeof content === 'string' ? content : content[0].text;
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  function push(delta, finish_reason = null) {
+  function push(delta, finish_reason = null, usage) {
     res.write(
       'data: ' +
         JSON.stringify({
@@ -92,6 +98,7 @@ const model = createServer(async (req, res) => {
           object: 'chat.completion.chunk',
           created: 1,
           model: 'demo',
+          usage,
           choices: [{ index: 0, delta, finish_reason }],
         }) +
         '\n\n',
@@ -114,6 +121,91 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  function call(id, name, args) {
+    push({ role: 'assistant', tool_calls: [{
+      index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) },
+    }] });
+    push({}, 'tool_calls');
+    res.end('data: [DONE]\n\n');
+  }
+  function say(content) {
+    push({ role: 'assistant', content });
+    push({}, 'stop');
+    res.end('data: [DONE]\n\n');
+  }
+  if (text.startsWith('<conversation>')) {
+    const finish = (reason = 'stop') => {
+      push({ role: 'assistant', content: 'Walk checkpoint.' });
+      push({}, reason);
+      res.end('data: [DONE]\n\n');
+    };
+    if (!model.emit('summary', finish)) finish(); // Pi may also summarize a split turn.
+    return;
+  }
+  if (text === 'Hold this turn') return model.emit('turn', () => say('Turn finished.'));
+  if (text === 'Trigger automatic compaction') {
+    push({ role: 'assistant', content: 'Reached the context threshold.' });
+    push({}, 'stop', { prompt_tokens: 120000, completion_tokens: 1, total_tokens: 120001 });
+    return res.end('data: [DONE]\n\n');
+  }
+  const resultId = data.messages.at(-1).tool_call_id;
+  const issued = text.match(/ · questionId: ([a-f0-9-]{36})\n/)?.[1];
+  if (text.endsWith('Why does this go through here?')) {
+    firstQuestionId = issued;
+    firstRevision = text.match(/Map question · ([a-f0-9]{40}) /)?.[1];
+  }
+  if (text.endsWith(secondQuestion))
+    return call('call_map_reply', 'reply_to_map_question', { questionId: firstQuestionId, answer: mapAnswer });
+  if (text.endsWith('Which guard?'))
+    return call('call_map_reply', 'reply_to_map_question', { questionId: issued, answer: 'The guard on patrol.' });
+  if (text.endsWith('Who is next?'))
+    return call('call_child_reply', 'reply_to_map_question', { questionId: issued, answer: 'The next patrol.' });
+  if (resultId === 'call_child_reply') return say('Child reply attempted.');
+  if (text === 'Check unrelated question' || text === 'Check missing question')
+    return call('call_map_check', 'reply_to_map_question', {
+      questionId: text === 'Check missing question' ? missingQuestionId : firstQuestionId, answer: mapAnswer,
+    });
+  if (text === 'Clarify earlier answer')
+    return call('call_map_later', 'reply_to_map_question', { questionId: firstQuestionId, answer: laterAnswer });
+  if (resultId === 'call_map_check')
+    return say(/unknown|ambiguous/i.test(text) ? 'Question rejected.' : 'Unexpected reply.');
+  if (resultId === 'call_map_reply') return say('Reply attempted.');
+  if (resultId === 'call_map_later') return say('Clarification attempted.');
+  if (text === 'Link prior exchange') return call('call_destination', 'read_shape_map', {});
+  if (resultId === 'call_destination') {
+    // Use only the tool outputs visible to this model, including the exact reply, panel and anchor IDs.
+    const output = data.messages.find((m) => m.tool_call_id === 'call_map_reply')?.content;
+    const receipt = typeof output === 'string' ? output : output?.[0].text;
+    if (!receipt?.includes('replyId')) return say('No replyId in reply tool output.');
+    const { questionId, replyId } = JSON.parse(receipt);
+    const map = JSON.parse(text);
+    const name = map.custom ? 'Reader' : 'Guard → Game';
+    const panel = map.panels?.find((p) => p.items.some((i) => i.name === name));
+    if (!panel) return say('No destination in read_shape_map.');
+    const anchor = panel.items.find((i) => i.name === name).id;
+    return call('call_link', 'link_map_exchange', {
+      questionId, replyId, revision: map.base, panel: panel.id, anchor,
+    });
+  }
+  if ([
+    'Check inherited link', 'Check inherited question', 'Check stale link', 'Check wrong panel', 'Clarify guard',
+  ].includes(text)) {
+    const previous = data.messages.flatMap((m) => m.tool_calls || []).find((c) => c.id === 'call_link');
+    if (!previous) return say('Missing link call.');
+    const args = JSON.parse(previous.function.arguments);
+    if (text === 'Check inherited question' || text === 'Clarify guard')
+      return call(text === 'Clarify guard' ? 'call_map_later' : 'call_map_check',
+        'reply_to_map_question', { questionId: args.questionId, answer: laterAnswer });
+    if (text === 'Check stale link') args.revision = firstRevision;
+    if (text === 'Check wrong panel') args.panel = 'start';
+    return call('call_check_link', 'link_map_exchange', args);
+  }
+  if (resultId === 'call_check_link') {
+    if (/read_shape_map/.test(text)) return say('Stale link rejected.');
+    if (/Unknown map selection/.test(text)) return say('Wrong panel rejected.');
+    return say(/unknown|ambiguous/i.test(text) ? 'Link rejected.' : 'Unexpected link.');
+  }
+  if (resultId === 'call_link') return say('Link attempted.');
   const pin = text.match(/^\[Page feedback · revision ([a-f0-9]{40})\]/);
   if (pin && data.messages.at(-1).role === 'user') {
     push({ role: 'assistant', tool_calls: [{
@@ -132,7 +224,7 @@ const model = createServer(async (req, res) => {
     return;
   }
   const previous = data.messages.at(-1).tool_call_id?.match(/^call_artifact_(\d)$/);
-  if (['private-0', 'Only one guard joins the game', 'desktop still here'].includes(text)) {
+  if (['private-0', 'Only one guard joins the game', 'Before clone join', 'desktop still here'].includes(text)) {
     const system = JSON.stringify(data.messages.filter((m) => m.role === 'system'));
     pagePrompts.push({
       text,
@@ -141,9 +233,15 @@ const model = createServer(async (req, res) => {
         'next batch', 'requested pauses and approval boundaries', 'continues while idle',
       ].every((phrase) => system.includes(phrase)),
       guided: system.includes('companion_page'),
+      mapGuidance: /reply_to_map_question|link_map_exchange|questionId|replyId/.test(system),
+      explicitReply: /reply_to_map_question[^.]*questionId/.test(system),
+      contextOnly: /link_map_exchange[^.]*replyId[^.]*context[^.]*not[^.]*approval/.test(system),
       tools:
-        data.tools?.map((t) => t.function.name).filter((n) => pageCalls.some(([name]) => name === n)) ||
-        [],
+        data.tools
+          ?.map((t) => t.function.name)
+          .filter((n) =>
+            ['reply_to_map_question', 'link_map_exchange'].includes(n) || pageCalls.some(([name]) => name === n),
+          ) || [],
     });
   }
   if (text === 'The guard returns after play' || previous?.[1] === '4' || previous?.[1] === '5') {
@@ -339,6 +437,24 @@ async function terminal(i) {
   const dir = root + '/' + i;
   mkdirSync(dir, { recursive: true });
   if (i !== 0) piPackage(dir, 'install');
+  if (i === 1) {
+    // Keep the fixture small. Load a second extension after Companion to stall the success hook.
+    const settings = JSON.parse(readFileSync(dir + '/settings.json', 'utf8'));
+    settings.compaction = { keepRecentTokens: 32 };
+    settings.packages.push(dir + '/compact.ts');
+    writeFileSync(dir + '/settings.json', JSON.stringify(settings));
+    writeFileSync(dir + '/compact.ts', `
+      import { appendFileSync } from 'node:fs';
+      export default function(pi) {
+        for (const type of ['agent_start', 'session_before_compact', 'session_compact', 'session_compact_failed'])
+          pi.on(type, async event => {
+            appendFileSync('${root}/events', type + ':' + (event.reason || '') + '\\n');
+            if (type === 'session_compact' && event.reason === 'manual')
+              await fetch('http://127.0.0.1:${model.address().port}/compact-hook');
+          });
+      }
+    `);
+  }
   writeFileSync(
     dir + '/models.json',
     JSON.stringify({
@@ -919,7 +1035,57 @@ try {
   for (const term of [v1, 'Document', 'Reader', 'preview', 'Why does this go through here?'])
     assert(answer.includes(term), term);
   assert.equal(await p.inputValue('textarea:first-of-type >> nth=0'), 'draft for Rules');
+  await p.locator('.pointRef').last().click();
+  await p.fill('#question', secondQuestion);
+  await p.click('#askPoint');
+  await p.locator('main').getByText('Reply attempted.', { exact: true }).waitFor();
+  const replyButton = p.locator('main article.assistant .pointRef').filter({ hasText: /^reply ·/ });
+  const priorButton = p.locator('main article.assistant .pointRef').filter({ hasText: /^prior exchange ·/ });
+  await replyButton.click();
+  const checkMapReply = async (clarified = false) => {
+    const threads = p.locator('#threads > div');
+    await threads.nth(1).waitFor();
+    assert.equal(await threads.count(), 2);
+    assert.deepEqual(await threads.first().locator('p').allTextContents(), [
+      'Why does this go through here?',
+      mapAnswer,
+      ...(clarified ? [laterAnswer] : []),
+    ]);
+    assert.deepEqual(await threads.last().locator('p').allTextContents(), [secondQuestion]);
+    assert.equal(await p.locator('#threads draft, main article draft').count(), 0);
+    assert.equal(await replyButton.count(), clarified ? 2 : 1);
+    assert.equal(await p.locator('main article.assistant .pointRef + p').first().textContent(), mapAnswer);
+  };
+  await checkMapReply();
+  await p.locator('#pointPanel').screenshot({ path: '.superpowers/map-reply.png' });
+  // Replay receipts only from the paired browser stream, not from the relay or session store.
+  const snapshot = () => p.evaluate(async () => {
+    const res = await fetch('/events/' + active, { headers: headers() });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let data = '';
+    while (!data.includes('\n')) {
+      const { done, value } = await reader.read();
+      if (done) throw Error('Missing snapshot');
+      data += value;
+    }
+    await reader.cancel();
+    return JSON.parse(data.split('\n')[0]).history;
+  });
+  await p.evaluate((append) => transcript({ append }), (await snapshot()).find((line) => line.mapReply));
+  await checkMapReply();
+  await b.type('Check missing question');
+  await b.expect(/Question rejected/);
+  await d.type('Check unrelated question');
+  await d.expect(/Question rejected/);
+  await p.click('#sessions');
+  await card('Rules').click();
+  await replyButton.click();
+  await checkMapReply();
+  console.log(
+    'PASS explicit answer on only the first of two map questions, reopen and reject missing or unrelated IDs',
+  );
   const v2 = await publish(b.id, v1, html, 'Review map');
+  await p.click('#backChat');
   await p.locator('.pointRef').last().click();
   await p.getByText(/Revision 1 · Earlier/).waitFor();
   assert(await p.isDisabled('#decidePoint'));
@@ -939,6 +1105,51 @@ try {
   await p.getByText(/Revision 2 · Current/).waitFor();
   await p.locator('[data-panel="preview"]').click();
   await p.locator('.shape [data-anchor="document--reader"]').click();
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  await p.locator('.shape [data-anchor="reader"]').click();
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  await b.type('Link prior exchange');
+  assert.equal(await b.expect(/Link attempted|No replyId|No destination/), 'Link attempted');
+  const prior = p.locator('#threads .priorExchange');
+  const checkPrior = async () => {
+    await prior.waitFor();
+    assert.equal(await p.locator('#threads > div').count(), 1);
+    assert.equal(await priorButton.count(), 1);
+    assert.deepEqual(await prior.locator('p').allTextContents(), ['Why does this go through here?', mapAnswer]);
+    assert.equal(await prior.locator('draft, textarea, input, form').count(), 0);
+    assert.match(await prior.innerText(), /Prior exchange · context only/);
+    assert.match(await prior.locator('button').innerText(), new RegExp(v1.slice(0, 7)));
+  };
+  await checkPrior();
+  await p.locator('#pointPanel').screenshot({ path: '.superpowers/map-prior.png' });
+  await b.type('Check stale link');
+  await b.expect(/Stale link rejected/);
+  await b.type('Check wrong panel');
+  await b.expect(/Wrong panel rejected/);
+  await b.type('Clarify earlier answer');
+  await b.expect(/Clarification attempted/);
+  await checkPrior();
+  // Reorder the browser snapshot and replay the link; only one historical card should survive.
+  const history = await snapshot();
+  await p.evaluate((history) => transcript({ history }), history.filter((line) => line.text !== mapAnswer));
+  assert.equal(await prior.count(), 0, 'A missing source reply cannot be replaced by a later one');
+  await p.evaluate((lines) => {
+    transcript({ history: lines.toReversed(), append: lines.find((line) => line.mapLink) });
+  }, history);
+  await checkPrior();
+  await p.evaluate((history) => transcript({ history }), history);
+  await prior.locator('button').click();
+  await p.getByText(/Revision 1 · Earlier/).waitFor();
+  assert(p.url().endsWith(`${v1}/preview/document--reader`));
+  await checkMapReply(true);
+  await p.click('#latest');
+  await p.locator('[data-panel="preview"]').click();
+  await p.locator('.shape [data-anchor="document--reader"]').click();
+  assert.equal(await p.locator('#threads > div').count(), 0);
+  console.log('PASS pinned prior exchange, stale/wrong target rejection, replay and later reply isolation');
+  const legacy = `Map question · ${v2} / preview / document--reader\nDocument preview\nDocument → Reader\nContext\n\nOlder question?`;
+  assert.equal(await api('/send/' + bId, legacy), 202);
+  await p.locator('#threads').getByText('Older question?', { exact: true }).waitFor();
   await p.fill('#question', 'Keep the shared standing.');
   await p.click('#decidePoint');
   await p
@@ -949,7 +1160,7 @@ try {
   await p.click('#sessions');
   await card('Web Client').click();
   await p.getByText('private-3', { exact: true }).waitFor();
-  assert(!/shared standing|Why does this/.test(await p.locator('main').innerText()));
+  assert(!/shared standing|Why does this|published copy/.test(await p.locator('main').innerText()));
   await p.click('#sessions');
   await card('Rules').click();
   await p.locator('.pointRef').last().click();
@@ -1007,6 +1218,98 @@ try {
     await p.locator('#document a').first().getAttribute('href'),
     'https://example.org/studio',
   );
+
+  await p.click('#backChat');
+  const blocked = (phase) => once(model, phase, { signal: AbortSignal.timeout(10000) });
+  const events = () => readFileSync(root + '/events', 'utf8').trim().split('\n');
+  const submit = async (button, path) => {
+    const [response] = await Promise.all([p.waitForResponse(url + path), p.click(button)]);
+    return response;
+  };
+  const pointPath = `point/${bId}/${v2}`;
+  const sendPath = `send/${bId}`;
+  const ask = (text) => api('/' + pointPath, JSON.stringify({
+    panel: 'preview', anchor: 'document', kind: 'question', text,
+  }));
+  for (const outcome of ['cancel', 'failure', 'success', 'success with a new turn']) {
+    const message = 'Retry chat after ' + outcome;
+    const question = 'Retry question after ' + outcome;
+    const start = events().length;
+    const summary = blocked('summary');
+    b.reset();
+    await b.type('/compact');
+    const [finish] = await summary;
+    await p.fill('#composer textarea', message);
+    const sent = await submit('#composer button', sendPath);
+    await p.click('#openArtifact');
+    await p.click('#openMap');
+    await p.locator('[data-panel="preview"]').click();
+    await p.locator('.shape [data-anchor="document"]').click();
+    await p.fill('#question', question);
+    const asked = await submit('#askPoint', pointPath);
+    assert.deepEqual(
+      [sent.status(), asked.status(), events().slice(start)],
+      [503, 503, ['session_before_compact:manual']],
+      'Neither chat nor a custom map question may start a turn during /compact',
+    );
+    await p.locator('#pointNotice').getByText(/compact.*retry/i).waitFor();
+    assert.match(await p.textContent('#result'), /compact.*retry/i);
+    assert(await p.isHidden('#latest'), 'Compaction is not a stale drawing');
+    assert.equal(await p.inputValue('#composer textarea'), message);
+    assert.equal(await p.inputValue('#question'), question);
+    if (outcome === 'cancel') {
+      b.esc();
+      await b.expect(/Compaction cancelled/);
+    } else if (outcome === 'failure') {
+      finish('length');
+      await b.expect(/Compaction failed: .*token cap/);
+    } else {
+      const hook = blocked('compact-hook');
+      finish();
+      const [release] = await hook;
+      assert.equal(await api('/' + sendPath, message), 503, 'Pi still awaits session_compact handlers');
+      assert.equal(await ask(question), 503);
+      b.reset();
+      release();
+      await b.expect(/Compacted from/);
+    }
+    assert.deepEqual(events().slice(start), [
+      'session_before_compact:manual',
+      outcome.startsWith('success') ? 'session_compact:manual' : 'session_compact_failed:manual',
+    ]);
+    // After success, start a terminal turn before the browser can observe an idle session.
+    let resume;
+    if (outcome === 'success with a new turn') {
+      const turn = blocked('turn');
+      await b.type('Hold this turn');
+      [resume] = await turn;
+    }
+    const retry = await submit('#askPoint', pointPath);
+    assert.equal(retry.status(), 202);
+    const answer = p.locator('main article.assistant').getByText(question + ' — done.');
+    if (!resume) await answer.waitFor();
+    const chat = await submit('#composer button', sendPath);
+    assert.equal(chat.status(), 202);
+    if (resume) {
+      assert.match(await retry.text(), /follow-up/);
+      assert.match(await chat.text(), /follow-up/);
+      resume();
+      await answer.waitFor();
+    }
+    await p.getByText(`Received: ${message} — done.`, { exact: true }).waitFor();
+    console.log('PASS manual compaction blocks both sends, keeps both drafts and permits retry after ' + outcome);
+  }
+  const threshold = blocked('summary');
+  await b.type('Trigger automatic compaction');
+  const [resume] = await threshold;
+  assert.equal(events().at(-1), 'session_before_compact:threshold');
+  assert.equal(await api('/' + sendPath, 'Chat during summary'), 202);
+  assert.equal(await ask('Question during summary'), 202);
+  resume();
+  await p.getByText('Received: Chat during summary — done.', { exact: true }).waitFor();
+  await p.locator('main article.assistant').getByText('Question during summary — done.').waitFor();
+  console.log('PASS chat and map follow-ups delivered during a turn and across automatic compaction');
+
   await p.click('#sessions');
   await card('Castle').click();
   await p.click('#openArtifact');
@@ -1015,10 +1318,18 @@ try {
   console.log('PASS page isolation, diagram and revisions');
   await a.type('Only one guard joins the game');
   await a.expect(/Fixture artifacts ready/);
-  assert.deepEqual(pagePrompts[0], { text: 'private-0', guided: false, goals: false, tools: [] });
+  const disconnected = {
+    guided: false, goals: false, mapGuidance: false, explicitReply: false, contextOnly: false, tools: [],
+  };
+  assert.deepEqual(pagePrompts[0], { text: 'private-0', ...disconnected });
   assert.equal(pagePrompts[1].guided, true);
+  assert(pagePrompts[1].explicitReply, 'Shared guidance must explain how to attach a reply by ID');
+  assert(pagePrompts[1].contextOnly, 'Shared guidance must distinguish a historical link from approval');
   assert.equal(pagePrompts[1].goals, true, 'Shared sessions need goal and blocker guidance');
-  assert.deepEqual(pagePrompts[1].tools.sort(), pageCalls.map(([name]) => name).sort());
+  assert.deepEqual(
+    pagePrompts[1].tools.sort(),
+    [...pageCalls.map(([name]) => name), 'reply_to_map_question', 'link_map_exchange'].sort(),
+  );
   await p.locator('#document').getByText('Two guards').waitFor({ timeout: 8000 });
   const sharedPreview = p.locator('#document img[alt="Castle screenshot detail"]');
   await sharedPreview.waitFor();
@@ -1034,10 +1345,17 @@ try {
   await p.getByText(/New revision available/).waitFor();
   assert.equal(await p.inputValue('#question'), 'Which guard?');
   assert.equal(await p.innerText('#mapTitle'), 'Patrol and play');
-  await p.click('#latest');
+  await p.click('#askPoint');
+  await p.locator('main').getByText('Reply attempted.', { exact: true }).waitFor();
+  await a.type('Link prior exchange');
+  await a.expect(/Link attempted/);
+  await priorButton.click();
   await p.getByText('Return to patrol', { exact: true }).waitFor();
+  assert.deepEqual(await prior.locator('p').allTextContents(), ['Which guard?', 'The guard on patrol.']);
+  await a.type('Clarify guard');
+  await a.expect(/Clarification attempted/);
   console.log(
-    'PASS connected-only page guidance, native tools, selectable map and in-progress question on revision change',
+    'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
   // The Pi clone copies its branch but gets a new session ID. Enrollment must still be explicit.
   a.reset();
@@ -1048,17 +1366,44 @@ try {
   await a.type('/probe');
   const cloneId = (await a.expect(/SESSION=[a-f0-9-]+/)).slice(8);
   assert.notEqual(cloneId, a.id);
+  await a.type('Before clone join');
+  await a.expect(/Received: Before clone join — done/);
+  assert.deepEqual(pagePrompts.at(-1), { text: 'Before clone join', ...disconnected });
   await a.type('/join');
   await a.expect(/Joined Companion dashboard/);
   await card('Castle').click();
   await p.click('#openArtifact');
   await p.locator('#document').getByText('Two guards').waitFor();
-  await p.click('#openMap');
+  await p.click('#backChat');
+  const inherited = await snapshot();
+  assert.deepEqual([
+    inherited.filter((line) => line.mapQuestion).length,
+    inherited.filter((line) => line.mapReply).length,
+    inherited.filter((line) => line.mapLink).length,
+  ], [1, 2, 1], 'A clone can still navigate its branch’s original question, replies and prior link');
+  await priorButton.click();
   await p.getByText('Return to patrol', { exact: true }).waitFor();
-  await p.locator('.shape [data-anchor="guard--game"]').click();
-  console.log(
-    'PASS real Pi /clone stays private until /join then restores Page and current selectable Shape Map',
-  );
+  assert.deepEqual(await prior.locator('p').allTextContents(), ['Which guard?', 'The guard on patrol.']);
+  await a.type('Check inherited link');
+  await a.expect(/Link rejected/);
+  await a.type('Check inherited question');
+  await a.expect(/Question rejected/);
+  assert.equal(await priorButton.count(), 1);
+  await prior.locator('button').click();
+  await p.getByText('Patrol and play', { exact: true }).waitFor();
+  assert.deepEqual(await p.locator('#threads p').allTextContents(), [
+    'Which guard?', 'The guard on patrol.', laterAnswer,
+  ]);
+  await p.fill('#question', 'Who is next?');
+  await p.click('#askPoint');
+  await p.locator('main').getByText('Child reply attempted.', { exact: true }).waitFor();
+  assert.equal(await replyButton.count(), 3);
+  await replyButton.last().click();
+  await p.getByText('Patrol and play', { exact: true }).waitFor();
+  assert.deepEqual(await p.locator('#threads > div').last().locator('p').allTextContents(), [
+    'Who is next?', 'The next patrol.',
+  ]);
+  console.log('PASS /clone navigates inherited exchanges read-only; replies target only new child questions');
   a.child.stdin.write('\x03');
   await sleep(150);
   a.child.stdin.write('\x03');
@@ -1070,10 +1415,23 @@ try {
   await p.fill('textarea', 'survived');
   await p.click('#composer button');
   await p.getByText('Received: survived — done.').waitFor();
+  b.reset();
+  await b.type('/reload');
+  await b.expect(/Rejoined Companion/);
+  await card('Rules').click();
+  const rejoinedId = await card('Rules').getAttribute('data-id');
+  assert.notEqual(rejoinedId, bId);
+  await priorButton.click();
+  await checkPrior();
+  await p.reload();
+  await checkPrior();
+  await prior.locator('button').click();
+  await checkMapReply(true);
+  console.log('PASS map replies and prior exchange restored once after Pi and browser reload');
   await b.type('/new');
   await card('Web Client').waitFor();
-  assert.equal(await api('/send/' + bId, 'not delivered'), 410);
-  assert.equal(await api('/artifact/' + bId), 410);
+  assert.equal(await api('/send/' + rejoinedId, 'not delivered'), 410);
+  assert.equal(await api('/artifact/' + rejoinedId), 410);
   await p.reload();
   await card('Web Client').waitFor();
   assert.equal(await p.locator('.session').count(), 2);
@@ -1162,7 +1520,7 @@ try {
   );
   await c.type('desktop still here');
   await c.expect(/Received: desktop still here/);
-  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', guided: false, goals: false, tools: [] });
+  assert.deepEqual(pagePrompts.at(-1), { text: 'desktop still here', ...disconnected });
   await d.type('/remote disconnect');
   await sleep(800);
   await assert.rejects(p.request.get(url));

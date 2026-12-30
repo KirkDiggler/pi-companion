@@ -13,7 +13,7 @@
   border-bottom: 1px solid var(--edge);
   padding-bottom: 12px;
 }
-#workspace :is(#modes, #panels, #neighbors, #allPoints, #mapTools) button,
+#workspace :is(#modes, #panels, #neighbors, #allPoints, #mapTools, .priorExchange) button,
 .pointRef,
 #decidePoint {
   color: var(--mint);
@@ -167,6 +167,22 @@
 #threads p {
   color: #e7f3ef;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mapReply {
+  border-left: 2px solid var(--mint);
+  padding-left: 12px;
+  margin-left: 4px;
+}
+.mapReply p {
+  margin-top: 4px;
+}
+.priorExchange p {
+  margin: 4px 0 10px;
+}
+#threads .priorExchange {
+  color: #edcc91;
+  font-size: 14px;
 }
 #allPoints button {
   width: 100%;
@@ -183,7 +199,8 @@
   width: 100%;
   margin: 9px 0;
 }
-article.user p {
+article.user p,
+article .pointRef + p {
   white-space: pre-wrap;
 }
 @media (max-width: 600px) {

@@ -2,7 +2,13 @@
 // The map is data. Only this client can build controls or submit text to a session.
 let mapDoc, sheet, focusItem;
 function mapReference(line) {
+  if (line.role === 'assistant' && line.mapLink)
+    return { ...line.mapLink, kind: 'prior exchange', body: line.text };
+  if (line.role === 'assistant' && line.mapReply)
+    return { ...line.mapReply, kind: 'reply', body: line.text };
   if (line.role !== 'user') return;
+  if (line.mapQuestion) return { ...line.mapQuestion, kind: 'question', body: line.text };
+  // Legacy questions and decisions remain navigable but cannot be targeted by ID.
   const match = line.text.match(
     /^Map (question|decision) · ([0-9a-f]{40}) \/ (\w+) \/ ([\w-]+)\n([^\n]+)\n([^\n]+)\n[\s\S]*?\n\n([\s\S]+)$/,
   );
@@ -12,25 +18,76 @@ function mapReference(line) {
 }
 function updateThreads(data) {
   const view = views.get(active);
-  if (data.history) view.refs = data.history.map(mapReference).filter(Boolean);
-  if (data.append) {
-    const ref = mapReference(data.append);
-    if (ref) (view.refs ??= []).push(ref);
+  if (data.history || !view.refs) {
+    view.refs = [];
+    view.receipts = new Set();
   }
+  // Replay the same receipt just once in both chat and the drawing. A new answer has its own ID.
+  function collect(line) {
+    const ref = mapReference(line);
+    if (!ref) return true;
+    if (ref.replyId || ref.source) {
+      const key = JSON.stringify(ref);
+      if (view.receipts.has(key)) return false;
+      view.receipts.add(key);
+    }
+    view.refs.push(ref);
+    return true;
+  }
+  const history = data.history?.filter(collect);
+  const append = data.append && collect(data.append) ? data.append : undefined;
   showThread();
+  return { history, append };
 }
 function showThread() {
   $('#threads').replaceChildren();
   if (!focusItem) return;
-  for (const ref of views.get(active)?.refs || []) {
-    if (ref.revision !== mapDoc.revision || ref.panel !== sheet.id || ref.anchor !== focusItem.id)
-      continue;
+  const refs = views.get(active)?.refs || [],
+    questions = new Map(),
+    replies = new Map();
+  const here = (ref) =>
+    ref.revision === mapDoc.revision && ref.panel === sheet.id && ref.anchor === focusItem.id;
+  const matches = (ref, source) =>
+    ref && ['questionId', 'revision', 'panel', 'anchor', 'name'].every((key) => ref[key] === source[key]);
+  function entry(label, text) {
     const block = document.createElement('div'),
       p = document.createElement('p');
-    block.textContent = ref.kind === 'decision' ? 'Decision' : 'Question';
-    p.textContent = ref.body;
+    block.textContent = label;
+    p.textContent = text;
     block.append(p);
-    $('#threads').append(block);
+    return block;
+  }
+  // Index both sides first. Missing or ambiguous receipts never supply historical context.
+  for (const ref of refs) {
+    if (ref.source) continue;
+    if (ref.replyId) {
+      replies.set(ref.replyId, replies.has(ref.replyId) ? null : ref);
+      continue;
+    }
+    const block = here(ref) && entry(ref.kind === 'decision' ? 'Decision' : 'Question', ref.body);
+    if (ref.questionId)
+      questions.set(ref.questionId, questions.has(ref.questionId) ? null : { ...ref, block });
+    if (block) $('#threads').append(block);
+  }
+  for (const ref of refs) {
+    if ((!ref.replyId && !ref.source) || !here(ref)) continue;
+    const source = ref.source || ref;
+    const question = questions.get(source.questionId),
+      reply = replies.get(source.replyId);
+    if (!matches(question, source) || !matches(reply, source)) continue;
+    if (!ref.source) {
+      const response = entry('Pi replied', reply.body);
+      response.className = 'mapReply';
+      question.block.append(response);
+      continue;
+    }
+    const prior = entry('Prior exchange · context only', question.body);
+    prior.className = 'priorExchange';
+    const original = button(`View original · ${source.name} · ${source.revision.slice(0, 7)}`, () => {
+      location.hash = active + '/map/' + source.revision + '/' + source.panel + '/' + source.anchor;
+    });
+    prior.append(entry('Pi replied then', reply.body), original);
+    $('#threads').append(prior);
   }
 }
 function clearMap() {

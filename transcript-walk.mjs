@@ -607,6 +607,206 @@ try {
     await media.close();
   }
   console.log('PASS delayed photo and Mermaid prepend anchors in both layouts, with and without native scroll anchoring');
+  // A real Chrome selection must survive a whole-Page update before the composer opens.
+  const reader = await context.newPage();
+  await reader.setViewportSize({width:1280,height:700});
+  await reader.goto('http://probe.invalid/', {waitUntil:'load'});
+  const oldRevision = 'c'.repeat(40), newRevision = 'd'.repeat(40);
+  await reader.evaluate(({ids, oldRevision, newRevision}) => {
+    const quote = 'This exact sentence is the evidence.';
+    const oldText = '# Evidence\n\n' + Array.from({length:30}, (_, i) => 'Paragraph ' + i + ' with filler text.').join('\n\n') + '\n\n' + quote + '\n\nEnd.';
+    synthetic.docs = {
+      [ids[0]]: {revision:oldRevision, current:oldRevision, revisions:[{id:oldRevision,summary:'Original'}], text:oldText},
+      [ids[1]]: {revision:newRevision, current:newRevision, revisions:[{id:newRevision,summary:'Other'}], text:'# Other session'},
+    };
+    synthetic.sent = [];
+    const original = window.fetch;
+    window.fetch = (url, options) => {
+      const path = String(url);
+      if (path.startsWith('/artifact/')) {
+        const [, , id, rev] = path.split('/');
+        const doc = synthetic.docs[id];
+        return Promise.resolve(Response.json(rev === oldRevision ? {...doc,revision:oldRevision,text:oldText} : doc));
+      }
+      if (path.startsWith('/send/')) { synthetic.sent.push({path,body:options.body}); return Promise.resolve(new Response('Submitted')); }
+      return original(url, options);
+    };
+    synthetic.histories[ids[0]] = [{role:'user', text:'Reader chat history'}];
+    synthetic.histories[ids[1]] = [{role:'user', text:'Other chat history'}];
+    location.hash = ids[0] + '/page';
+  }, {ids,oldRevision,newRevision});
+  await reader.getByText('This exact sentence is the evidence.', {exact:true}).waitFor();
+  await reader.fill('#composer textarea', 'Existing chat draft');
+  await reader.evaluate(() => {
+    const p = [...document.querySelectorAll('#document p')].find(p => p.textContent === 'This exact sentence is the evidence.');
+    p.scrollIntoView({block:'center'});
+    const range = document.createRange(); range.selectNodeContents(p);
+    const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+  });
+  await reader.waitForFunction(() => document.querySelector('#commentPage').textContent === 'Quote selection');
+  const quoteTop = await reader.getByText('This exact sentence is the evidence.', {exact:true}).evaluate(el => el.getBoundingClientRect().top);
+  await reader.evaluate(({id,newRevision,oldRevision}) => {
+    const doc = synthetic.docs[id];
+    synthetic.docs[id] = {revision:newRevision,current:newRevision,revisions:[{id:newRevision,summary:'New'},{id:oldRevision,summary:'Original'}],text:'# Updated heading\n\nExtra material above.\n\n' + doc.text};
+    synthetic.emit(id, {artifactChanged:'page',waiting:false});
+  }, {id:ids[0],newRevision,oldRevision});
+  await reader.waitForFunction(() => document.querySelector('#edition').textContent.includes('New revision available'));
+  assert.equal(await reader.evaluate(() => getSelection().toString()), 'This exact sentence is the evidence.', 'remote update preserves browser selection');
+  assert(Math.abs((await reader.getByText('This exact sentence is the evidence.', {exact:true}).evaluate(el => el.getBoundingClientRect().top)) - quoteTop) < 3, 'remote update preserves reading position');
+  await reader.locator('#commentPage').click();
+  assert.equal(await reader.locator('#commentQuote').textContent(), 'This exact sentence is the evidence.');
+  assert.match(await reader.locator('#commentTarget').textContent(), /ccccccc.*Earlier revision/);
+  await reader.fill('#commentBody', 'Why this evidence?');
+  // Chrome makes the Page inert while the modal is open. Close it without a
+  // pointer action, then select the Page before the asynchronous close event.
+  assert.equal(await reader.locator('#commentDialog').evaluate(el => el.open), true);
+  await reader.evaluate(async () => {
+    // paint itself also guards selection; observe the release attempt so this
+    // specifically tests releaseDeferredPage's selection guard.
+    const originalPaint = paint;
+    window.closePaints = 0;
+    paint = (...args) => { window.closePaints++; return originalPaint(...args); };
+    const closed = new Promise(resolve => commentDialog.addEventListener('close', () => {
+      window.closeSelection = getSelection().toString();
+      resolve();
+    }, {capture:true, once:true}));
+    commentDialog.close();
+    const p = [...document.querySelectorAll('#document p')].find(p => p.textContent === 'This exact sentence is the evidence.');
+    const range = document.createRange(); range.selectNodeContents(p);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+    await closed;
+    paint = originalPaint;
+  });
+  assert.equal(await reader.evaluate(() => closeSelection), 'This exact sentence is the evidence.', 'selection exists when close handler runs');
+  assert.equal(await reader.evaluate(() => closePaints), 0, 'close does not attempt to release while selected');
+  assert.equal(await reader.evaluate(() => getSelection().toString()), 'This exact sentence is the evidence.', 'selection remains after dialog closes');
+  assert.equal(await reader.getByText('Updated heading', {exact:true}).count(), 0, 'closing dialog alone does not release while selected');
+  assert.match(await reader.locator('#edition').textContent(), /New revision available/);
+  await reader.evaluate(() => getSelection().removeAllRanges());
+  await reader.getByText('Updated heading', {exact:true}).waitFor();
+  await reader.evaluate(id => location.hash = id + '/page', ids[1]);
+  await reader.getByText('Other session', {exact:true}).waitFor();
+  await reader.locator('#commentPage').click();
+  await reader.fill('#commentBody', 'Other session draft');
+  await reader.locator('#closeComment').click();
+  await reader.evaluate(id => location.hash = id + '/page', ids[0]);
+  await reader.getByText('Updated heading', {exact:true}).waitFor();
+  assert.equal(await reader.inputValue('#composer textarea'), 'Existing chat draft');
+  assert.equal(await reader.locator('main').getByText('Reader chat history').count(), 1);
+  await reader.locator('#commentPage').click();
+  assert.equal(await reader.inputValue('#commentBody'), 'Why this evidence?');
+  assert.equal(await reader.locator('#commentQuote').textContent(), 'This exact sentence is the evidence.');
+  await reader.locator('#sendComment').click();
+  await reader.waitForFunction(() => synthetic.sent.length === 1);
+  assert.deepEqual(await reader.evaluate(() => synthetic.sent), [{path:'/send/' + ids[0],body:'[Page feedback · revision ' + 'c'.repeat(40) + ']\n\nQuoted Page text (reference only):\n> This exact sentence is the evidence.\n\nMy feedback:\nWhy this evidence?'}]);
+  // Polls obey the same deferral, and clearing the selection releases the newest of multiple updates.
+  await reader.locator('#commentDialog').waitFor({state:'hidden'});
+  await reader.evaluate(() => {
+    const p = [...document.querySelectorAll('#document p')].find(p => p.textContent === 'This exact sentence is the evidence.');
+    const range = document.createRange(); range.selectNodeContents(p);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  });
+  await reader.waitForFunction(() => document.querySelector('#commentPage').textContent === 'Quote selection');
+  await reader.evaluate(async id => {
+    const doc = synthetic.docs[id];
+    const e = 'e'.repeat(40), f = 'f'.repeat(40);
+    synthetic.docs[id] = {...doc, revision:e, current:e, revisions:[{id:e,summary:'First'},...doc.revisions], text:'# First poll update'};
+    await refresh('');
+    synthetic.docs[id] = {...doc, revision:f, current:f, revisions:[{id:f,summary:'Newest'},...synthetic.docs[id].revisions], text:'# Newest poll update'};
+    await refresh('');
+  }, ids[0]);
+  assert.equal(await reader.evaluate(() => getSelection().toString()), 'This exact sentence is the evidence.');
+  assert.equal(await reader.getByText('Newest poll update', {exact:true}).count(), 0);
+  await reader.evaluate(() => getSelection().removeAllRanges());
+  await reader.getByText('Newest poll update', {exact:true}).waitFor();
+  assert.match(await reader.locator('#edition').textContent(), /Current/);
+  // A composer opened without a selection also holds its displayed revision.
+  await reader.locator('#commentPage').click();
+  await reader.fill('#commentBody', 'Draft while reading latest');
+  await reader.evaluate(async id => {
+    const doc = synthetic.docs[id], revision = '1'.repeat(40);
+    synthetic.docs[id] = {...doc,revision,current:revision,revisions:[{id:revision,summary:'Later'},...doc.revisions],text:'# Update during composer'};
+    await refresh('');
+  }, ids[0]);
+  assert.equal(await reader.getByText('Newest poll update', {exact:true}).count(), 1);
+  assert.match(await reader.locator('#commentTarget').textContent(), /fffffff.*Earlier revision/);
+  await reader.locator('#closeComment').click();
+  await reader.getByText('Update during composer', {exact:true}).waitFor();
+  // Latest must also override a deferred update on the existing live-page hash.
+  await reader.evaluate(() => {
+    const heading = [...document.querySelectorAll('#document h1')].find(el => el.textContent === 'Update during composer');
+    const range = document.createRange(); range.selectNodeContents(heading);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  });
+  assert.equal(await reader.evaluate(() => getSelection().toString()), 'Update during composer');
+  await reader.evaluate(async id => {
+    const doc = synthetic.docs[id], revision = '2'.repeat(40);
+    synthetic.docs[id] = {...doc,revision,current:revision,revisions:[{id:revision,summary:'Latest'},...doc.revisions],text:'# Latest live update'};
+    await refresh('');
+  }, ids[0]);
+  assert.equal(await reader.evaluate(() => location.hash), '#' + ids[0] + '/page');
+  assert.match(await reader.locator('#edition').textContent(), /New revision available/);
+  assert.equal(await reader.getByText('Latest live update', {exact:true}).count(), 0);
+  // A DOM click avoids pointer focus clearing the selection before the handler.
+  await reader.locator('#latest').evaluate(el => {
+    el.addEventListener('click', () => {
+      window.latestClickState = {selection:getSelection().toString(), hash:location.hash, edition:document.querySelector('#edition').textContent};
+    }, {capture:true, once:true});
+    el.click();
+  });
+  assert.deepEqual(await reader.evaluate(() => latestClickState), {
+    selection:'Update during composer', hash:'#' + ids[0] + '/page', edition:'New revision available · viewing earlier version',
+  }, 'Latest handler receives a live selection on the same hash');
+  await reader.getByText('Latest live update', {exact:true}).waitFor();
+  assert.match(await reader.locator('#edition').textContent(), /Current/);
+  assert.equal(await reader.evaluate(() => getSelection().toString()), '');
+  // An explicit historical navigation and Latest override any live-page deferral.
+  await reader.evaluate(({id,oldRevision}) => location.hash = id + '/page/' + oldRevision, {id:ids[0],oldRevision});
+  await reader.getByText('Evidence', {exact:true}).waitFor();
+  assert.match(await reader.locator('#edition').textContent(), /Earlier version/);
+  await reader.locator('#latest').click();
+  await reader.getByText('Latest live update', {exact:true}).waitFor();
+  await reader.locator('#commentPage').click();
+  assert.equal(await reader.inputValue('#commentBody'), 'Draft while reading latest');
+  assert.match(await reader.locator('#commentTarget').textContent(), /fffffff.*Earlier revision/);
+  await reader.locator('#closeComment').click();
+  await reader.evaluate(id => location.hash = id + '/page', ids[1]);
+  await reader.getByText('Other session', {exact:true}).waitFor();
+  await reader.locator('#commentPage').click();
+  assert.equal(await reader.inputValue('#commentBody'), 'Other session draft');
+  await reader.close();
+  const mobileReader = await context.newPage({viewport:{width:375,height:700}});
+  await mobileReader.goto('http://probe.invalid/', {waitUntil:'load'});
+  await mobileReader.evaluate(({id,oldRevision,newRevision}) => {
+    const text = '# Evidence\n\n' + Array.from({length:30}, (_, i) => 'Filler paragraph ' + i).join('\n\n') + '\n\nA mobile evidence sentence.';
+    synthetic.doc = {revision:oldRevision,current:oldRevision,revisions:[{id:oldRevision,summary:'Original'}],text};
+    synthetic.histories[id] = [];
+    const original = window.fetch;
+    window.fetch = (url, options) => String(url).startsWith('/artifact/') ? Promise.resolve(Response.json(synthetic.doc)) : original(url, options);
+    synthetic.update = () => {
+      synthetic.doc = {revision:newRevision,current:newRevision,revisions:[{id:newRevision,summary:'Updated'},{id:oldRevision,summary:'Original'}],text:'# Added above\n\n' + text};
+      synthetic.emit(id,{artifactChanged:'page',waiting:false});
+    };
+    location.hash = id + '/page';
+  }, {id:ids[0],oldRevision,newRevision});
+  await mobileReader.getByText('A mobile evidence sentence.', {exact:true}).waitFor();
+  await mobileReader.evaluate(() => {
+    const p = [...document.querySelectorAll('#document p')].find(p => p.textContent === 'A mobile evidence sentence.');
+    p.scrollIntoView({block:'center'});
+    const range = document.createRange(); range.selectNodeContents(p);
+    getSelection().removeAllRanges(); getSelection().addRange(range);
+  });
+  await mobileReader.waitForFunction(() => document.querySelector('#commentPage').textContent === 'Quote selection');
+  const mobileTop = await mobileReader.getByText('A mobile evidence sentence.', {exact:true}).evaluate(el => el.getBoundingClientRect().top);
+  await mobileReader.evaluate(() => synthetic.update());
+  await mobileReader.waitForFunction(() => document.querySelector('#edition').textContent.includes('New revision available'));
+  assert.equal(await mobileReader.evaluate(() => getSelection().toString()), 'A mobile evidence sentence.');
+  assert(Math.abs((await mobileReader.getByText('A mobile evidence sentence.', {exact:true}).evaluate(el => el.getBoundingClientRect().top)) - mobileTop) < 3, 'mobile update preserves reading position');
+  await mobileReader.locator('#commentPage').click();
+  assert.equal(await mobileReader.locator('#commentQuote').textContent(), 'A mobile evidence sentence.');
+  assert.match(await mobileReader.locator('#commentTarget').textContent(), /ccccccc.*Earlier revision/);
+  await mobileReader.close();
+  console.log('PASS selected Page quote survives a remote revision and remains pinned across session navigation and mobile layout');
   assert.deepEqual(errors, [], 'all synthetic browser pages completed without uncaught errors');
   await context.close();
 } finally { await browser.close(); }

@@ -277,6 +277,29 @@ const model = createServer(async (req, res) => {
     res.end('data: [DONE]\n\n');
     return;
   }
+  if (text === 'Exercise activity failure' || text === 'Exercise activity unchanged' ||
+      text === 'Exercise activity unknown' || data.messages.at(-1).tool_call_id === 'activity_read_unknown' ||
+      data.messages.at(-1).tool_call_id === 'activity_read' ||
+      data.messages.at(-1).tool_call_id === 'activity_update') {
+    const prior = data.messages.at(-1).tool_call_id;
+    if (prior === 'activity_update') {
+      push({ role: 'assistant', content: 'Activity fixture finished.' });
+      push({}, 'stop');
+    } else {
+      const fail = text === 'Exercise activity failure';
+      const read = text === 'Exercise activity unchanged' || text === 'Exercise activity unknown';
+      const unknown = text === 'Exercise activity unknown' || prior === 'activity_read_unknown';
+      const args = read ? {} : fail
+        ? { base: 'new', markdown: '# Private fixture', summary: 'private fixture summary' }
+        : { base: JSON.parse(text).base, markdown: JSON.parse(text).markdown,
+          summary: unknown ? 'Activity unknown fixture' : 'Unchanged fixture' };
+      push({ role: 'assistant', tool_calls: [{ index: 0, id: read ? (unknown ? 'activity_read_unknown' : 'activity_read') : 'activity_update',
+        type: 'function', function: { name: read ? 'read_page' : 'update_page', arguments: JSON.stringify(args) } }] });
+      push({}, 'tool_calls');
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (text === 'Only one guard joins the game' || previous) {
     const index = previous ? Number(previous[1]) + 1 : 0;
     if (index === pageCalls.length) {
@@ -426,7 +449,11 @@ const model = createServer(async (req, res) => {
     return;
   }
   push({ role: 'assistant', content: 'Received: ' + text });
-  await sleep(text === 'check activity' ? 2600 : 120);
+  if (text === 'check activity') {
+    await sleep(1000);
+    push({ content: ' · streaming' });
+    await sleep(1600);
+  } else await sleep(120);
   push({ content: ' — done.' });
   push({}, 'stop');
   res.end('data: [DONE]\n\n');
@@ -571,6 +598,14 @@ try {
     await t.expect(new RegExp('Pi Companion ' + release.replaceAll('.', '\\.')));
   }
   console.log('PASS four open Pi terminals picked up the new package version after /reload');
+  // Disposable fixture only: withhold one successful acknowledgement past the bridge timeout.
+  // The unchanged operation may have landed, so the client must report unknown, not failed.
+  const fixtureHub = packagePath + '/hub.mjs';
+  const hubSource = readFileSync(fixtureHub, 'utf8');
+  const marker = '.then((result) => {';
+  assert.equal(hubSource.split(marker).length, 2);
+  writeFileSync(fixtureHub, hubSource.replace(marker, `.then(async (result) => {
+          if (args?.summary === 'Activity unknown fixture') await new Promise((r) => setTimeout(r, 6500));`));
   if (launchTest) {
     mkdirSync(root + '/worker/extensions', { recursive: true });
     copyFileSync(root + '/0/models.json', root + '/worker/models.json');
@@ -966,10 +1001,36 @@ try {
   await p.click('#composer button');
   await p.locator('#draft').getByText('Received: check activity').waitFor();
   await b.expect(/check activity/);
+  await p.locator('#workActivity').getByText('Pi is working').waitFor();
+  await p.evaluate(() => {
+    window.activityMutations = 0;
+    window.activityNode = document.querySelector('#workActivity').firstChild;
+    window.activityObserver = new MutationObserver((records) => window.activityMutations += records.length);
+    window.activityObserver.observe(document.querySelector('#workActivity'), { childList: true, subtree: true, characterData: true });
+  });
+  await p.locator('#draft').getByText('Received: check activity · streaming').waitFor();
+  assert.equal(await p.evaluate(() => window.activityMutations), 0, 'unchanged aria-live content must not be replaced on stream updates');
+  assert(await p.evaluate(() => window.activityNode === document.querySelector('#workActivity').firstChild));
+  await p.evaluate(() => window.activityObserver.disconnect());
+  await p.fill('textarea', 'queued follow-up fixture');
+  await p.click('#composer button');
+  await p.getByText('Submitted as follow-up', { exact: true }).waitFor();
+  assert.equal(await p.locator('main article').filter({ hasText: 'queued follow-up fixture' }).count(), 0, 'queued is not received');
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).locator('.receipt').getByText('Received by Pi').waitFor();
+  await p.locator('main article.assistant').getByText('Received: queued follow-up fixture — done.').waitFor();
+  await p.locator('#workActivity').waitFor({ state: 'hidden' });
   await p.click('#sessions');
-  await card('Working').waitFor();
+  await card('Web Client').click();
+  await p.getByText('private-3', { exact: true }).waitFor();
+  assert.equal(await p.locator('main').getByText('queued follow-up fixture').count(), 0, 'receipt stays in its session');
+  await p.click('#sessions');
   await card('Rules').click();
-  await p.getByText('Received: check activity — done.').waitFor();
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).locator('.receipt').getByText('Received by Pi').waitFor();
+  await p.reload();
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).locator('.receipt').getByText('Received by Pi').waitFor();
+  await p.locator('main article.user').filter({ hasText: 'queued follow-up fixture' }).scrollIntoViewIfNeeded();
+  await p.screenshot({ path: '.superpowers/receipt.png' });
+  console.log('PASS stable live region and queued follow-up receipt, session isolation and replay');
   const long = Array.from({ length: 80 }, (_, i) => 'paragraph ' + i).join('\n\n');
   await p.fill('textarea', long);
   await p.click('#composer button');
@@ -1022,7 +1083,8 @@ try {
   );
   await p.locator('#drawing').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await p.screenshot({ path: '.superpowers/focused.png' });
-  assert.equal(await p.locator('main article.user').count(), launchTest ? 4 : 3);
+  // Guard against duplicated user messages; individual message contents are asserted elsewhere.
+  assert.equal(await p.locator('main article.user').count(), launchTest ? 5 : 4);
   await p.fill('#question', 'Why does this go through here?');
   await p.screenshot({ path: '.superpowers/selection.png' });
   await p.click('#askPoint');
@@ -1357,6 +1419,62 @@ try {
   console.log(
     'PASS connected-only guidance, native tools, in-progress question and generated map exchange link',
   );
+  await p.click('#backChat');
+  await p.locator('#workActivity').getByText('Latest observed · Map updated', { exact: true }).waitFor();
+  await a.type('Exercise activity failure');
+  await p.locator('#workActivity').getByText('Page update failed').waitFor();
+  assert(!/private fixture/.test(await p.locator('#workActivity').innerText()));
+  await a.expect(/Activity fixture finished/);
+  await a.type('Exercise activity unchanged');
+  await p.locator('#workActivity').getByText('Page unchanged').waitFor();
+  await a.expect(/Activity fixture finished/);
+  // Observe the real roster stream throughout a tool call: only changes to card state
+  // should broadcast, while the session stream continues to show activity.
+  await p.evaluate(async () => {
+    const response = await fetch('/events', { headers: headers() });
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    window.rosterReader = reader;
+    window.rosterEvents = [];
+    const read = async () => {
+      let pending = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        const lines = (pending + value).split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          const data = JSON.parse(line);
+          if (data?.sessions) window.rosterEvents.push(data.sessions);
+        }
+      }
+    };
+    void read();
+  });
+  await p.waitForFunction(() => window.rosterEvents.length > 0);
+  await a.type('Exercise activity unknown');
+  await p.locator('#workActivity').getByText(/Working · Page update [0-9]+/).waitFor();
+  await p.evaluate(() => {
+    connected = false;
+    paintActivity();
+  });
+  await p.locator('#workActivity').getByText('Connection lost · activity not visible until reconnect', { exact: true }).waitFor();
+  await p.evaluate(() => { connected = true; paintActivity(); });
+  await p.locator('#workActivity').getByText('Page update outcome unknown').waitFor({ timeout: 9000 });
+  await a.expect(/Activity fixture finished/);
+  await p.waitForFunction(() => window.rosterEvents.length > 1 && !window.rosterEvents.at(-1).find((s) => s.name === 'Castle').running);
+  const rosterEvents = await p.evaluate(async () => {
+    await window.rosterReader.cancel();
+    return window.rosterEvents;
+  });
+  assert(rosterEvents.every((sessions) => sessions.every((s) => !('tools' in s))), 'roster omits tool state');
+  for (let i = 1; i < rosterEvents.length; i++)
+    assert.notDeepEqual(rosterEvents[i], rosterEvents[i - 1], 'unchanged card state must not rebroadcast');
+  await p.setViewportSize({ width: 320, height: 700 });
+  assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await p.locator('#workActivity').scrollIntoViewIfNeeded();
+  await p.screenshot({ path: '.superpowers/activity.png' });
+  await p.setViewportSize({ width: 390, height: 820 });
+  console.log('PASS activity Map updated, Page failure, unchanged and lost acknowledgement unknown, safe labels and 320px screenshot');
   // The Pi clone copies its branch but gets a new session ID. Enrollment must still be explicit.
   a.reset();
   await a.type('/clone');

@@ -82,9 +82,18 @@ function render(line, complete = true) {
   const article = document.createElement('article');
   article.className = line.role;
   article.dataset.who = line.role === 'user' ? 'You' : 'Pi';
+  const finish = () => {
+    if (complete && line.role === 'user') {
+      const receipt = document.createElement('small');
+      receipt.className = 'receipt';
+      receipt.textContent = 'Received by Pi';
+      article.append(receipt);
+    }
+    return article;
+  };
   if (line.image) {
     appendPhoto(article, line.image, line.text);
-    return article;
+    return finish();
   }
   const ref = mapReference(line);
   if (ref) {
@@ -96,7 +105,7 @@ function render(line, complete = true) {
     const body = document.createElement('p');
     body.textContent = ref.body;
     article.append(button, body);
-    return article;
+    return finish();
   }
   try {
     article.innerHTML = md.render(line.text);
@@ -104,7 +113,7 @@ function render(line, complete = true) {
   } catch {
     article.textContent = line.text;
   }
-  return article;
+  return finish();
 }
 const views = new Map();
 let roster = [],
@@ -112,7 +121,41 @@ let roster = [],
   connected = false,
   loaded = false,
   chatStream,
-  waiting = false;
+  waiting = false,
+  workActivity;
+const activityLabel = /^(?:Tool|Page update|Map update) [1-9][0-9]{0,14}$/;
+const resultLabels = new Set([
+  'Tool failed', 'Page updated', 'Page unchanged', 'Page update failed', 'Page update outcome unknown',
+  'Map updated', 'Map unchanged', 'Map update failed', 'Map update outcome unknown',
+]);
+function paintActivity() {
+  const box = $('#workActivity');
+  const activeWork = Array.isArray(workActivity?.active)
+    ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
+  const labels = [];
+  const add = (text, bold = false) => labels.push({ text, bold });
+  if (!connected || !loaded) {
+    if (active && workActivity) {
+      add(activeWork.length
+        ? 'Connection lost · activity not visible until reconnect' : 'Connection lost · activity unavailable');
+      if (resultLabels.has(workActivity.latest)) add('Last known · ' + workActivity.latest);
+    }
+  } else {
+    if (activeWork.length) add('Working · ' + activeWork.join(' · '), true);
+    else if (selected()?.running) add('Pi is working', true);
+    if (resultLabels.has(workActivity?.latest)) add('Latest observed · ' + workActivity.latest);
+  }
+  // A status region must not be rewritten for every streamed message update.
+  if (box.children.length === labels.length && labels.every((label, i) =>
+    box.children[i].tagName === (label.bold ? 'STRONG' : 'SPAN') &&
+    box.children[i].textContent === label.text)) return;
+  box.replaceChildren(...labels.map(({ text, bold }) => {
+    const node = document.createElement(bold ? 'strong' : 'span');
+    node.textContent = text;
+    return node;
+  }));
+  box.hidden = !labels.length;
+}
 function headers() {
   return { Authorization: 'Bearer ' + sessionStorage.getItem('access') };
 }
@@ -144,6 +187,7 @@ function controls() {
   $('#composer button').disabled =
     !connected || !current || !loaded || waiting || current.waiting || views.get(active)?.sending;
   $('#composer button').textContent = current?.running ? 'Follow up' : 'Send';
+  paintActivity();
   $('#status').textContent = !connected
     ? 'Disconnected'
     : !active
@@ -176,7 +220,7 @@ function paintRoster() {
       status.textContent = s.waiting
         ? 'Waiting at terminal'
         : s.running
-          ? ['Working', ...s.tools].join(' · ')
+          ? 'Working'
           : 'Ready';
       if (views.get(s.id)?.text || views.get(s.id)?.photo) status.textContent += ' · Draft';
       label.append(status);
@@ -207,6 +251,7 @@ function transcript(data) {
   if ($('#draft .photo')) clearImages($('#draft'));
   $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
   loaded = true;
+  workActivity = data.activity;
   waiting = data.waiting;
   controls();
   if (!$('#live').hidden) {
@@ -293,6 +338,7 @@ function navigate() {
     clearImages();
     chatStream?.abort();
     loaded = waiting = false;
+    workActivity = undefined;
     active = next;
     $('main').replaceChildren();
     $('#draft').replaceChildren();

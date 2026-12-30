@@ -8,6 +8,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 - Once Pi notifies Companion of manual `/compact`, browser sends keep the draft and ask you to retry instead of reporting a dropped message as submitted or starting a turn for a map question.
 
+- Shared conversations show a received cue on user messages that have entered Pi, distinct from queued follow-ups. A compact activity cue shows safe tool activity and the latest observed Page or Map outcome.
+
 - Shared sessions now receive guidance to track outcomes, evidence and which goals need your input.
 
 - Preview on-demand macOS access with `/remote connect tailscale`. Direct HTTPS on the Mac’s tunnel address replaces the need for a Serve socket on this platform. Physical Mac-to-phone verification remains open in [#4](https://github.com/KirkDiggler/pi-companion/issues/4). Persistent Travel Mode remains Linux-only.

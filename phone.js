@@ -425,7 +425,21 @@ $('#jumpLatest').onclick = () => {
   chatControls(view);
   chatBottom();
 };
-function transcript(data) {
+// Only ordinary, text-only assistant snapshots have no other transcript work.
+// Unknown fields and unusual state always take the normal rendering path.
+function textDraftState(data) {
+  return data && typeof data === 'object' && !Array.isArray(data) &&
+    Object.keys(data).every((key) => ['running', 'waiting', 'activity', 'draft'].includes(key)) &&
+    typeof data.running === 'boolean' && typeof data.waiting === 'boolean' &&
+    data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity) &&
+    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest') &&
+    Array.isArray(data.activity.active) && data.activity.active.every((label) => typeof label === 'string') &&
+    (!Object.prototype.hasOwnProperty.call(data.activity, 'latest') || data.activity.latest === null || typeof data.activity.latest === 'string') &&
+    data.draft && typeof data.draft === 'object' && !Array.isArray(data.draft) &&
+    Object.keys(data.draft).every((key) => key === 'role' || key === 'text') &&
+    data.draft.role === 'assistant' && typeof data.draft.text === 'string';
+}
+function transcript(data, skipDraft = false) {
   const follow = chatAtBottom();
   const view = views.get(active);
   let replaced = false;
@@ -462,8 +476,10 @@ function transcript(data) {
       autoCatchUp(view, follow, wasCaughtUp);
     }
   }
-  if ($('#draft .photo')) clearImages($('#draft'));
-  $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
+  if (!skipDraft) {
+    if ($('#draft .photo')) clearImages($('#draft'));
+    $('#draft').replaceChildren(...(data.draft ? [render(data.draft, false)] : []));
+  }
   view.hasDraft = !!data.draft;
   chatControls(view);
   loaded = true;
@@ -496,8 +512,8 @@ async function stream(id, signal) {
       if (done || signal.aborted) return;
       const lines = (pending + value).split('\n');
       pending = lines.pop();
-      for (const line of lines) {
-        const data = JSON.parse(line);
+      for (let i = 0; i < lines.length; i++) {
+        const data = JSON.parse(lines[i]);
         if (!data) continue;
         if (data.revoked) return unpair();
         if (data.grant) {
@@ -509,7 +525,22 @@ async function stream(id, signal) {
             if (id === active) artifactChanged(data.artifactChanged);
             continue;
           }
-          transcript(data, signal);
+          let skipDraft = false;
+          // Look only at the next complete record already in this read. When the
+          // reader is not following, rendering a shorter draft could change a
+          // later follow decision, so retain every render in that case. Existing
+          // photos must also be cleared immediately, including their viewer.
+          if (i + 1 < lines.length && id === active && textDraftState(data) && chatAtBottom() && !$('#draft .photo')) {
+            let next;
+            try { next = JSON.parse(lines[i + 1]); } catch { /* Preserve normal parse/error order. */ }
+            skipDraft = !!(textDraftState(next) && data.running === next.running &&
+              data.waiting === next.waiting &&
+              Object.prototype.hasOwnProperty.call(data.activity, 'latest') === Object.prototype.hasOwnProperty.call(next.activity, 'latest') &&
+              data.activity.latest === next.activity.latest &&
+              data.activity.active.length === next.activity.active.length &&
+              data.activity.active.every((label, index) => label === next.activity.active[index]));
+          }
+          transcript(data, skipDraft, signal);
           continue;
         }
         const reconnect = !connected;

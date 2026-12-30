@@ -4,6 +4,7 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Reduce redundant rendering when multiple assistant draft updates arrive together, while preserving conversation events and scroll behavior.
 - Shared conversations initially render the newest 50 messages, with explicit earlier and newer pages. Live following rolls a window with a notice, retains the capacity of explicitly loaded pages, and removes only fully offscreen messages; an away reader's position is preserved. A clearly labeled jump replaces the displayed window only on request. Full history and map threads remain available; snapshots are not yet transfer-limited.
 
 - Pi can answer a specific Shape Map question in place and link a selected prior exchange to a revised drawing. `reply_to_map_question` now returns JSON with `questionId`, `replyId` and `answer` to the model. Historical links show read-only context, not a new answer or approval. **View original** returns to the source revision.

@@ -90,7 +90,7 @@ try {
   const position = () => marker.evaluate(el => el.getBoundingClientRect().top);
   const beforeInteractions = await position();
   await page.locator('#splitDivider').press('ArrowRight');
-  assert(Math.abs(await position() - beforeInteractions) < 3, 'resize preserves reading position for unchanged wrapping');
+  assert(Math.abs(await position() - beforeInteractions) < 3, 'resize preserves the visible reply');
   await page.locator('#activityToggle').click();
   assert.equal(await page.getAttribute('#activityToggle', 'aria-expanded'), 'true');
   assert(Math.abs(await position() - beforeInteractions) < 3, 'expanding activity preserves reading position');
@@ -102,6 +102,74 @@ try {
   assert(Math.abs(await position() - beforeInteractions) < 3, 'live message does not pull a reader to the bottom');
   assert.equal(await page.inputValue('#composer textarea'), multilineDraft);
   assert.equal(await page.getByText('Earlier reply 21', {exact:true}).count(), 1);
+  // Resize real wrapped text in both panes, keeping a specific paragraph near
+  // the top, not merely the old scrollTop or the top of a giant article.
+  await page.evaluate(() => {
+    workspace.hidden = false;
+    const text = 'A distinctive paragraph about a reader following a long explanation across changing pane widths. '.repeat(5);
+    const chatFixture = document.createElement('article');
+    chatFixture.id = 'rewrapChat';
+    const workFixture = document.createElement('div');
+    workFixture.id = 'rewrapWork';
+    for (let i = 0; i < 40; i++) {
+      for (const fixture of [chatFixture, workFixture]) {
+        const p = document.createElement('p');
+        p.textContent = `Paragraph ${i}: ${text}`;
+        fixture.append(p);
+      }
+    }
+    document.querySelector('main').append(chatFixture);
+    document.querySelector('#document').append(workFixture);
+    window.splitWrites = [];
+    window.originalSplitSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (this === localStorage && key === 'companion.splitWidth') splitWrites.push(value);
+      return originalSplitSet.call(this, key, value);
+    };
+  });
+  const split = page.locator('#splitDivider');
+  await split.press('End');
+  const placeReaders = () => page.evaluate(() => {
+    for (const [pane, fixture] of [[chatScroll, rewrapChat], [workspace, rewrapWork]]) {
+      const marker = fixture.children[20];
+      pane.scrollTop += marker.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8;
+    }
+  });
+  const readingPositions = () => page.evaluate(() => {
+    const position = (pane, fixture) => ({
+      top: fixture.children[20].getBoundingClientRect().top - pane.getBoundingClientRect().top,
+      scroll: pane.scrollTop,
+      contentHeight: fixture.getBoundingClientRect().height,
+    });
+    return { chat: position(chatScroll, rewrapChat), work: position(workspace, rewrapWork) };
+  });
+  await placeReaders();
+  const wideReading = await readingPositions();
+  await split.press('Home');
+  const narrowReading = await readingPositions();
+  await split.press('End');
+  const wideAgain = await readingPositions();
+  console.log('split rewrap reader positions', JSON.stringify({ wideReading, narrowReading, wideAgain }));
+  for (const pane of ['chat', 'work']) {
+    assert(Math.abs(narrowReading[pane].contentHeight - wideReading[pane].contentHeight) > 100, `${pane} fixture actually rewraps`);
+    assert(Math.abs(narrowReading[pane].top - wideReading[pane].top) < 4, `${pane} reading marker survives narrowing chat`);
+    assert(Math.abs(wideAgain[pane].top - wideReading[pane].top) < 4, `${pane} reading marker survives widening chat`);
+  }
+  await page.evaluate(() => { splitWrites.length = 0; });
+  await split.press('End');
+  await split.press('ArrowRight');
+  assert.equal(await page.evaluate(() => splitWrites.length), 0, 'no-op keyboard resizing does not persist');
+  await split.press('Home');
+  await page.evaluate(() => { splitWrites.length = 0; });
+  await split.press('Home');
+  await split.press('ArrowLeft');
+  assert.equal(await page.evaluate(() => splitWrites.length), 0, 'minimum-bound keyboard resizing does not persist');
+  await page.evaluate(() => {
+    Storage.prototype.setItem = originalSplitSet;
+    rewrapChat.remove(); rewrapWork.remove();
+    workspace.hidden = true;
+  });
+  await marker.evaluate(el => { chatScroll.scrollTop += el.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top - 100; });
   // Exercise the combined stream path with real activity snapshots in the same
   // split pane: never suppress while reading, but coalesce at the bottom.
   const tracker = activity();

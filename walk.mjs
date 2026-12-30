@@ -1187,7 +1187,11 @@ try {
   const reviewStart = await wide.evaluate(() => {
     const article = document.createElement('article');
     article.id = 'splitFollowFixture';
-    article.textContent = 'A synthetic response with enough words to wrap differently while the divider moves. '.repeat(50);
+    for (let i = 0; i < 40; i++) {
+      const paragraph = document.createElement('p');
+      paragraph.textContent = `Paragraph ${i}: ` + 'A synthetic response with enough words to wrap differently while the divider moves. '.repeat(5);
+      article.append(paragraph);
+    }
     document.querySelector('main').append(article);
     chatScroll.scrollTop = chatScroll.scrollHeight;
     return { height: document.querySelector('#composer textarea').getBoundingClientRect().height, max: chatScroll.scrollHeight - chatScroll.clientHeight };
@@ -1223,16 +1227,21 @@ try {
       stored: localStorage.getItem('companion.splitWidth') };
   });
   await divider.press('End');
-  const readerBefore = await wide.evaluate(() => { chatScroll.scrollTop = 300; return chatScroll.scrollTop; });
+  const readerBefore = await wide.evaluate(() => {
+    const marker = splitFollowFixture.children[20];
+    chatScroll.scrollTop += marker.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top - 8;
+    return marker.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top;
+  });
   const narrowedBox = await divider.boundingBox();
   await wide.mouse.move(narrowedBox.x + narrowedBox.width / 2, narrowedBox.y + narrowedBox.height / 2);
   await wide.mouse.down();
   await wide.mouse.move(narrowedBox.x + narrowedBox.width / 2 - 400, narrowedBox.y + narrowedBox.height / 2, { steps: 4 });
   await wide.mouse.up();
   const readerAfter = await wide.evaluate(() => {
-    const afterResize = chatScroll.scrollTop;
+    const position = () => splitFollowFixture.children[20].getBoundingClientRect().top - chatScroll.getBoundingClientRect().top;
+    const afterResize = position();
     transcript({ append: { role: 'assistant', text: 'Synthetic reader check' } });
-    return { afterResize, afterOutput: chatScroll.scrollTop };
+    return { afterResize, afterOutput: position() };
   });
   const modifiers = await wide.evaluate(() => {
     const results = [];
@@ -1253,7 +1262,7 @@ try {
   const reviewFailures = [];
   if (!(reviewStart.max > 300 && reviewKeyboard.distance < 2 && duringDrag.distance < 2 && afterDrag.distance < 2)) reviewFailures.push('bottom-follow lost on narrowing or subsequent output');
   if (!(duringDrag.height > reviewStart.height + 5 && Math.abs(duringDrag.height - duringDrag.required) < 3)) reviewFailures.push('draft was not remeasured after narrowing');
-  if (Math.abs(readerBefore - readerAfter.afterResize) >= 2 || Math.abs(readerBefore - readerAfter.afterOutput) >= 2) reviewFailures.push('reader scrolled up moved during resize');
+  if (Math.abs(readerBefore - readerAfter.afterResize) >= 4 || Math.abs(readerBefore - readerAfter.afterOutput) >= 4) reviewFailures.push('reader scrolled up moved during resize');
   if (duringDrag.writes !== 0 || afterDrag.writes !== 1 || !afterDrag.stored) reviewFailures.push('drag must persist once at completion, never per pointermove');
   if (modifiers.length) reviewFailures.push('modified keys were consumed or resized');
   console.log('split review regression measurements', JSON.stringify({ reviewStart, reviewKeyboard, duringDrag, afterDrag, readerBefore, readerAfter, modifiers }));

@@ -134,34 +134,68 @@ const resultLabels = new Set([
   'Tool failed', 'Page updated', 'Page unchanged', 'Page update failed', 'Page update outcome unknown',
   'Map updated', 'Map unchanged', 'Map update failed', 'Map update outcome unknown',
 ]);
+const recentLabels = new Set([...resultLabels, 'Tool finished', 'Tool outcome unknown']);
 function paintActivity() {
   const box = $('#workActivity');
   const activeWork = Array.isArray(workActivity?.active)
     ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
-  const labels = [];
-  const add = (text, bold = false) => labels.push({ text, bold });
-  if (!connected || !loaded) {
-    if (active && workActivity) {
-      add(activeWork.length
-        ? 'Connection lost · activity not visible until reconnect' : 'Connection lost · activity unavailable');
-      if (resultLabels.has(workActivity.latest)) add('Last known · ' + workActivity.latest);
-    }
-  } else {
-    if (activeWork.length) add('Working · ' + activeWork.join(' · '), true);
-    else if (selected()?.running) add('Pi is working', true);
-    if (resultLabels.has(workActivity?.latest)) add('Latest observed · ' + workActivity.latest);
+  const recent = Array.isArray(workActivity?.recent)
+    ? workActivity.recent.filter((label) => recentLabels.has(label)).slice(0, 20) : [];
+  const latest = resultLabels.has(workActivity?.latest) ? workActivity.latest : '';
+  const online = connected && loaded;
+  let summary = '';
+  if (!online && active && workActivity) summary = 'Connection lost · activity unavailable';
+  else if (online && activeWork.length) summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
+  else if (online && selected()?.running) summary = 'Pi is working';
+  else if (online && latest) summary = 'Latest observed · ' + latest;
+  else if (online && recent.length) summary = 'Latest observed · ' + recent[0];
+  const summaryNode = $('#activitySummary');
+  if (summaryNode.textContent !== summary) {
+    summaryNode.textContent = summary;
+    $('#activityAnnouncement').textContent = summary;
   }
-  // A status region must not be rewritten for every streamed message update.
-  if (box.children.length === labels.length && labels.every((label, i) =>
-    box.children[i].tagName === (label.bold ? 'STRONG' : 'SPAN') &&
-    box.children[i].textContent === label.text)) return;
-  box.replaceChildren(...labels.map(({ text, bold }) => {
-    const node = document.createElement(bold ? 'strong' : 'span');
-    node.textContent = text;
-    return node;
-  }));
-  box.hidden = !labels.length;
+  box.hidden = !summary;
+  const lines = [];
+  if (!online && latest) lines.push('Last known · ' + latest);
+  if (online && activeWork.length) lines.push('Working · ' + activeWork.slice(0, 20).join(' · ') + (activeWork.length > 20 ? ' · more in progress' : ''));
+  if (online && latest && !recent.includes(latest)) lines.push('Latest observed · ' + latest);
+  const details = $('#activityDetails');
+  // Do not rewrite the expanded list on unrelated streamed updates.
+  const signature = JSON.stringify([online, lines, recent]);
+  if (details.dataset.signature === signature) return;
+  details.dataset.signature = signature;
+  const nodes = lines.map((text) => {
+    const p = document.createElement('p');
+    p.textContent = text;
+    return p;
+  });
+  if (recent.length) {
+    const heading = document.createElement('p');
+    heading.textContent = online ? 'Recent activity' : 'Last known recent activity';
+    const list = document.createElement('ul');
+    for (const text of recent) {
+      const item = document.createElement('li');
+      item.textContent = text;
+      list.append(item);
+    }
+    nodes.push(heading, list);
+  }
+  if (!nodes.length) {
+    const p = document.createElement('p');
+    p.textContent = 'No recent outcomes observed.';
+    nodes.push(p);
+  }
+  details.replaceChildren(...nodes);
 }
+$('#activityToggle').onclick = () => {
+  const position = chatTop();
+  const follow = chatAtBottom();
+  const details = $('#activityDetails');
+  details.hidden = !details.hidden;
+  $('#activityToggle').setAttribute('aria-expanded', String(!details.hidden));
+  if (follow) chatBottom();
+  else scrollChat(position);
+};
 function headers() {
   return { Authorization: 'Bearer ' + sessionStorage.getItem('access') };
 }
@@ -432,9 +466,11 @@ function textDraftState(data) {
     Object.keys(data).every((key) => ['running', 'waiting', 'activity', 'draft'].includes(key)) &&
     typeof data.running === 'boolean' && typeof data.waiting === 'boolean' &&
     data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity) &&
-    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest') &&
+    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest' || key === 'recent') &&
     Array.isArray(data.activity.active) && data.activity.active.every((label) => typeof label === 'string') &&
     (!Object.prototype.hasOwnProperty.call(data.activity, 'latest') || data.activity.latest === null || typeof data.activity.latest === 'string') &&
+    (!Object.prototype.hasOwnProperty.call(data.activity, 'recent') || (Array.isArray(data.activity.recent) &&
+      data.activity.recent.every((label) => typeof label === 'string'))) &&
     data.draft && typeof data.draft === 'object' && !Array.isArray(data.draft) &&
     Object.keys(data.draft).every((key) => key === 'role' || key === 'text') &&
     data.draft.role === 'assistant' && typeof data.draft.text === 'string';
@@ -538,7 +574,11 @@ async function stream(id, signal) {
               Object.prototype.hasOwnProperty.call(data.activity, 'latest') === Object.prototype.hasOwnProperty.call(next.activity, 'latest') &&
               data.activity.latest === next.activity.latest &&
               data.activity.active.length === next.activity.active.length &&
-              data.activity.active.every((label, index) => label === next.activity.active[index]));
+              data.activity.active.every((label, index) => label === next.activity.active[index]) &&
+              Object.prototype.hasOwnProperty.call(data.activity, 'recent') === Object.prototype.hasOwnProperty.call(next.activity, 'recent') &&
+              (!Object.prototype.hasOwnProperty.call(data.activity, 'recent') ||
+                (data.activity.recent.length === next.activity.recent.length &&
+                  data.activity.recent.every((label, index) => label === next.activity.recent[index]))));
           }
           transcript(data, skipDraft, signal);
           continue;
@@ -591,6 +631,8 @@ function navigate() {
     chatStream?.abort();
     loaded = waiting = false;
     workActivity = undefined;
+    $('#activityDetails').hidden = true;
+    $('#activityToggle').setAttribute('aria-expanded', 'false');
     active = next;
     $('#draft').replaceChildren();
     if (active && !views.has(active)) views.set(active, { text: '', result: '' });

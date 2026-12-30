@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
+import { activity } from './activity.mjs';
 
 const chrome = process.env.CHROME || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
@@ -95,6 +96,7 @@ test('consecutive draft rendering stays inside a chunk and preserves boundaries'
         fixture.trace.push({ data: args[0], waiting, activity: workActivity,
           disabled: document.querySelector('#composer button').disabled,
           label: document.querySelector('#workActivity').textContent,
+          recent: [...document.querySelectorAll('#activityDetails li')].map((item) => item.textContent),
           main: document.querySelector('main').textContent });
         return result;
       };
@@ -103,18 +105,64 @@ test('consecutive draft rendering stays inside a chunk and preserves boundaries'
     return { page, errors };
   }
   const { page, errors } = await fixture();
+  // Use the actual bridge activity shape, including a nonempty recent list.
+  const compatTracker = activity();
+  compatTracker.start('compat', 'bash'); compatTracker.end('compat', false);
+  const compatActivity = compatTracker.view();
+  assert.deepEqual(compatActivity.recent, ['Tool finished']);
   // Simulate a browser without the newer Object.hasOwn API.
   await page.evaluate(([id, messages]) => {
     window.savedHasOwn = Object.hasOwn;
     Object.hasOwn = undefined;
+    if (!textDraftState(messages[0])) throw Error('real activity snapshot rejected');
     fixture.send(id, messages);
-  }, [ids[0], [draft('one'), draft('two'), draft('three')]]);
+  }, [ids[0], ['one', 'two', 'three'].map((text) => ({ ...draft(text), activity: compatActivity }))]);
   await page.waitForFunction(() => fixture.trace.length === 3, null, { timeout: 3000 });
   await page.evaluate(() => { Object.hasOwn = window.savedHasOwn; });
   let result = await page.evaluate(() => ({ trace: fixture.trace, renders: fixture.renders, draft: document.querySelector('#draft').textContent }));
   assert.deepEqual(result.trace.map((x) => x.data.draft.text), ['one', 'two', 'three']);
   assert.equal(result.renders.length, 1, 'only the final draft in a burst should render');
   assert.match(result.draft, /three/);
+
+  // Use snapshots produced by the actual activity tracker: generic successes
+  // change recent without changing active or latest. The expanded list must see
+  // every change, while identical activity can coalesce draft renders.
+  const tracker = activity();
+  tracker.start('first', 'bash'); tracker.end('first', false);
+  const firstActivity = tracker.view();
+  tracker.start('second', 'bash'); tracker.end('second', false);
+  const secondActivity = tracker.view();
+  assert.deepEqual(firstActivity, { active: [], latest: null, recent: ['Tool finished'] });
+  assert.deepEqual(secondActivity, { active: [], latest: null, recent: ['Tool finished', 'Tool finished'] });
+  const withActivity = (text, activity) => ({ ...draft(text), activity });
+  await page.evaluate(([id, events]) => { fixture.reset(); fixture.send(id, events); },
+    [ids[0], [withActivity('same one', firstActivity), withActivity('same two', firstActivity)]]);
+  await page.waitForFunction(() => fixture.trace.length === 2);
+  result = await page.evaluate(() => ({ trace: fixture.trace, renders: fixture.renders }));
+  assert.equal(result.renders.length, 1, 'real activity.view snapshots with unchanged recent should coalesce');
+  assert.deepEqual(result.trace.map((x) => x.recent), [firstActivity.recent, firstActivity.recent]);
+  await page.locator('#activityToggle').click();
+  await page.evaluate(([id, events]) => { fixture.reset(); fixture.send(id, events); },
+    [ids[0], [withActivity('before recent', firstActivity), withActivity('after recent', secondActivity)]]);
+  await page.waitForFunction(() => fixture.trace.length === 2);
+  result = await page.evaluate(() => ({ trace: fixture.trace, renders: fixture.renders }));
+  assert.equal(result.renders.length, 2, 'a recent change must fall back to rendering both drafts');
+  assert.deepEqual(result.trace.map((x) => x.recent), [firstActivity.recent, secondActivity.recent]);
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), secondActivity.recent);
+  await page.locator('#activityToggle').click();
+
+  for (const [a, b] of [
+    [{ active: [], latest: null, recent: ['Tool finished', 'Tool failed'] }, { active: [], latest: null, recent: ['Tool failed', 'Tool finished'] }],
+    [{ active: [], latest: null }, { active: [], latest: null, recent: [] }],
+    [{ active: [], latest: null, recent: ['Tool finished', 1] }, { active: [], latest: null, recent: ['Tool finished', 1] }],
+    [{ active: [], latest: null, recent: null }, { active: [], latest: null, recent: null }],
+    [{ active: [], latest: null, recent: [], future: true }, { active: [], latest: null, recent: [], future: true }],
+  ]) {
+    await page.evaluate(([id, events]) => { fixture.reset(); fixture.send(id, events); },
+      [ids[0], [withActivity('fallback one', a), withActivity('fallback two', b)]]);
+    await page.waitForFunction(() => fixture.trace.length === 2);
+    assert.equal(await page.evaluate(() => fixture.renders.length), 2, 'different or unrecognized activity falls back');
+  }
 
   // Distinct state, completed messages, history, map change and a draft lacking the
   // exact supported shape must remain in sequence and must not be swallowed.

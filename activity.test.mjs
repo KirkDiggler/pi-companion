@@ -6,11 +6,11 @@ test('tracks concurrent calls without publishing arguments, names, IDs or result
   const a = activity();
   a.start('secret-id', 'bash');
   a.start('other-id', 'update_page');
-  assert.deepEqual(a.view(), { active: ['Tool 1', 'Page update 2'], latest: null });
+  assert.deepEqual(a.view(), { active: ['Tool 1', 'Page update 2'], latest: null, recent: [] });
   a.end('secret-id', true);
-  assert.deepEqual(a.view(), { active: ['Page update 2'], latest: 'Tool failed' });
+  assert.deepEqual(a.view(), { active: ['Page update 2'], latest: 'Tool failed', recent: ['Tool failed'] });
   a.end('other-id', false);
-  assert.deepEqual(a.view(), { active: [], latest: 'Page update outcome unknown' });
+  assert.deepEqual(a.view(), { active: [], latest: 'Page update outcome unknown', recent: ['Page update outcome unknown', 'Tool failed'] });
 });
 
 test('simultaneous generic calls have distinct stable public numbers', () => {
@@ -46,7 +46,7 @@ test('interruptions preserve unknown across generic results, until an artifact r
   a.start('a', 'update_shape_map');
   a.start('b', 'read_page');
   a.interrupt();
-  assert.deepEqual(a.view(), { active: [], latest: 'Map update outcome unknown' });
+  assert.deepEqual(a.view(), { active: [], latest: 'Map update outcome unknown', recent: ['Tool outcome unknown', 'Map update outcome unknown'] });
   a.start('c', 'bash');
   a.end('c', false);
   assert.equal(a.view().latest, 'Map update outcome unknown');
@@ -61,7 +61,7 @@ test('interruptions preserve unknown across generic results, until an artifact r
   a.end('f', true);
   assert.equal(a.view().latest, 'Tool failed');
   a.reset();
-  assert.deepEqual(a.view(), { active: [], latest: null });
+  assert.deepEqual(a.view(), { active: [], latest: null, recent: [] });
   a.start('g', 'bash');
   assert.deepEqual(a.view().active, ['Tool 1']);
 });
@@ -90,4 +90,31 @@ test('stale and malformed acknowledgements cannot assert success', () => {
   a.ack('b', true);
   a.end('b', false);
   assert.equal(a.view().latest, 'Page update outcome unknown');
+});
+
+test('recent activity is bounded, safe, newest first and reset with the session', () => {
+  const a = activity();
+  a.start('private-id', 'secret-tool-name');
+  a.end('private-id', false);
+  a.start('page', 'update_page');
+  a.end('page', false);
+  assert.deepEqual(a.view().recent, ['Page update outcome unknown', 'Tool finished']);
+  for (let i = 0; i < 25; i++) {
+    a.start(`private-${i}`, 'secret-tool-name');
+    a.end(`private-${i}`, true);
+  }
+  assert.equal(a.view().recent.length, 20);
+  assert(a.view().recent.every((label) => label === 'Tool failed'));
+  a.reset();
+  assert.deepEqual(a.view().recent, []);
+});
+
+test('interrupted calls are recorded as unknown unless explicitly acknowledged', () => {
+  const a = activity();
+  a.start('a', 'update_page');
+  a.start('b', 'read');
+  a.start('c', 'update_shape_map');
+  a.ack('c', false);
+  a.interrupt();
+  assert.deepEqual(a.view().recent, ['Map unchanged', 'Tool outcome unknown', 'Page update outcome unknown']);
 });

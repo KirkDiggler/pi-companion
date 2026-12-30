@@ -276,7 +276,7 @@ const server = createServer((socket) => {
         .then((result) => {
           write(socket, { ack: msg.contribution, notice: JSON.stringify(result) });
           if (result.changed && sessions.has(entry.id))
-            phone.broadcast({ artifactChanged: operation === 'update_page' ? 'page' : 'map' }, entry.id);
+            phone.broadcast({ artifactChanged: ['update_page', 'update_section'].includes(operation) ? 'page' : 'map' }, entry.id);
         })
         .catch((error) =>
           write(socket, { ack: msg.contribution, problem: true, notice: error.message }),

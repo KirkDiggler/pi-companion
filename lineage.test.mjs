@@ -159,3 +159,14 @@ test('unrelated or unproven artifacts stay private; a missing intermediate store
   await inherit(child.id, await lineage(child.header, root, branch));
   assert.equal((await read(child.id)).current, '');
 });
+
+test('section tool current receipts pin Page on forks, but historical reads do not', async (t) => {
+  const { root, parent, child } = fixture(t);
+  const base = await save(parent.id, 'new', '# Current\noriginal\n', 'First');
+  for (const name of ['list_sections', 'get_section', 'update_section']) {
+    const source = await lineage(child.header, root, [receipt(name, name === 'list_sections' ? base : `${base}:0:${'a'.repeat(32)}`)]);
+    assert.equal(source.pins.page, base, name);
+  }
+  const historical = { type: 'message', message: { role: 'toolResult', toolName: 'get_section', isError: false, content: [{ type: 'text', text: JSON.stringify({ revision: base, isCurrent: true }) }] } };
+  assert.equal(await lineage(child.header, root, [historical]), undefined);
+});

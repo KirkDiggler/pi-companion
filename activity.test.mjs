@@ -188,3 +188,15 @@ test('action rows and exported active identifiers remain bounded during a large 
   a.interrupt();
   assert(a.view().groups[0].items.every(item => item.status === 'not completed'));
 });
+
+test('section update receipts are Page activity without section arguments', () => {
+  const a = activity();
+  for (const [ack, expected] of [[true, 'Page updated'], [false, 'Page unchanged'], ['failed', 'Page update failed']]) {
+    a.start('id', 'update_section', { name: 'private heading', markdown: 'private body' });
+    a.ack('id', ack);
+    a.end('id', ack === 'failed');
+    assert.equal(a.view().latest, expected);
+    assert.equal(a.view().groups[0].items.at(-1).label, 'Page update');
+    assert.doesNotMatch(JSON.stringify(a.view()), /private/);
+  }
+});

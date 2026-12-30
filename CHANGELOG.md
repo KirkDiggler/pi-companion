@@ -4,6 +4,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- List, read and replace individual Page sections by heading name or index. A stale edit requires a fresh section read. Companion now uses the incoming turn’s tool selection rather than restoring tools from the previous runtime loadout.
+
 - Keep selected Page text and its original revision available for feedback when an update arrives. The latest Page waits until the selection and feedback dialog are clear.
 
 - Send or follow up from the message field with Ctrl+Enter; Enter and Shift+Enter still add new lines.

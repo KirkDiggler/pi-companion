@@ -170,3 +170,13 @@ test('section tool current receipts pin Page on forks, but historical reads do n
   const historical = { type: 'message', message: { role: 'toolResult', toolName: 'get_section', isError: false, content: [{ type: 'text', text: JSON.stringify({ revision: base, isCurrent: true }) }] } };
   assert.equal(await lineage(child.header, root, [historical]), undefined);
 });
+
+test('foreign section receipts never change the local fork Page pin', async t => {
+  const {root,parent,child}=fixture(t);
+  const local=await save(parent.id,'new','# Local\ncontent','Local');
+  const branch=[receipt('update_page',local), {type:'message',message:{role:'toolResult',toolName:'get_section',isError:false,content:[{type:'text',text:JSON.stringify({source:randomUUID(),revision:'f'.repeat(40),index:0,name:'External',level:1,markdown:'foreign'})}]}}];
+  const source=await lineage(child.header,root,branch);
+  assert.equal(source.pins.page,local);
+  await inherit(child.id,source);
+  assert.equal((await read(child.id)).text,'# Local\ncontent');
+});

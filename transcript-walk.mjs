@@ -43,6 +43,17 @@ try {
   await page.goto('http://probe.invalid/', { waitUntil: 'load' });
   await page.evaluate(({ids, history}) => { synthetic.histories[ids[0]] = history; synthetic.histories[ids[1]] = Array.from({length:120}, (_, i) => ({role:'user',text:'Other session ' + i})); location.hash = ids[0]; }, {ids, history});
   await page.waitForFunction(() => document.querySelectorAll('main article').length > 0);
+  // The control's accessible name includes its visible summary; outcomes have no ordinals.
+  await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated', 'Tool finished'] } }));
+  await page.getByRole('button', { name: 'Session activity · Latest observed · Page updated', exact: true }).waitFor();
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.locator('#activityDetails ul li').count(), 2);
+  assert.equal(await page.locator('#activityDetails ol').count(), 0);
+  await page.evaluate(() => { connected = false; paintActivity(); });
+  assert.equal(await page.locator('#activityDetails').getByText('Last known · Page updated', { exact: true }).count(), 1);
+  assert.equal(await page.locator('#activityDetails').getByText('Last known recent activity', { exact: true }).count(), 1);
+  await page.evaluate(() => { connected = true; paintActivity(); });
+  await page.locator('#activityToggle').click();
   assert.equal(await page.locator('main article').count(), 50);
   assert.equal(await page.locator('main article').first().innerText().then(s => s.includes('Message 1950')), true);
   assert.equal(await page.evaluate(() => views.get(active).refs.some(ref => ref.body === 'Oldest map question')), true);
@@ -69,8 +80,15 @@ try {
   assert.equal(await page.locator('main article').count(), 102);
   assert.equal(await page.getByText('Concurrent append').count(), 1);
   assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  // A session change must reset both the disclosure state and the actual hidden property.
+  await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated'] } }));
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
   await page.evaluate(id => location.hash = id, ids[1]);
   await page.getByText('Other session 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), true);
   assert.equal(await page.locator('main article').count(), 50);
   await page.setViewportSize({ width: 1280, height: 700 });
   await page.evaluate(() => { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; });
@@ -140,8 +158,15 @@ try {
   assert.equal(await page.locator('#draft').isHidden(), true, 'draft is not presented ahead of missing messages');
   assert.match(await page.locator('#newerCount').innerText(), /250 newer.*live response hidden/);
   await page.evaluate(() => { window.keptMain = document.querySelector('main'); synthetic.histories[active] = views.get(active).lines.slice(); });
+  // A session change must reset both the disclosure state and the actual hidden property.
+  await page.evaluate(() => transcript({ activity: { active: [], latest: 'Page updated', recent: ['Page updated'] } }));
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), false);
   await page.evaluate(id => location.hash = id, ids[1]);
   await page.getByText('Other session 119', {exact:false}).waitFor();
+  assert.equal(await page.locator('#activityToggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#activityDetails').evaluate(el => el.hidden), true);
   await page.evaluate(id => location.hash = id, ids[0]);
   await page.waitForFunction(() => active === '11111111-1111-4111-8111-111111111111' && loaded);
   assert.equal(await page.evaluate(() => document.querySelector('main') === window.keptMain), true, 'session restore reuses loaded nodes');

@@ -82,7 +82,6 @@ if (launchTest) {
     { mode: 0o700 },
   );
 }
-let releaseActivityStream;
 const model = createServer(async (req, res) => {
   if (req.url === '/compact-hook') return model.emit('compact-hook', () => res.end());
   let input = '';
@@ -443,11 +442,11 @@ const model = createServer(async (req, res) => {
   }
   if (text.startsWith('Follow activity stream ')) {
     push({ role: 'assistant', content: text + ' started.' });
-    await new Promise((resolve) => { releaseActivityStream = resolve; });
-    push({ content: '\n\n' + 'Live stream content. '.repeat(70) + '\n\n' + text + ' complete.' });
-    push({}, 'stop');
-    res.end('data: [DONE]\n\n');
-    return;
+    return model.emit('activity', () => {
+      push({ content: '\n\n' + 'Live stream content. '.repeat(70) + '\n\n' + text + ' complete.' });
+      push({}, 'stop');
+      res.end('data: [DONE]\n\n');
+    });
   }
   if (text === 'draw the route') {
     push({ role: 'assistant', content: 'Route\n\n```mermaid\nflowchart TD\n A[Gate] -->' });
@@ -665,11 +664,13 @@ try {
   await p.fill('#pin', pin);
   await p.click('#pair button[type=submit]');
   const card = (name) => p.locator('.session').filter({ hasText: name });
+  const blocked = (phase) => once(model, phase, { signal: AbortSignal.timeout(10000) });
   // Two sequential gated real streams: follow from the bottom, then keep a reader's position.
   async function checkActivityFollow(client, term, name) {
     for (const mode of ['bottom', 'reading']) {
       if (await client.getAttribute('#activityToggle', 'aria-expanded') === 'true') await client.click('#activityToggle');
       const prompt = `Follow activity stream ${name} ${mode}`;
+      const pending = blocked('activity');
       await term.type(prompt);
       await client.locator('#draft').getByText(prompt + ' started.').waitFor();
       await client.evaluate(() => {
@@ -683,10 +684,8 @@ try {
       await client.click('#activityToggle');
       if (mode === 'bottom') assert(await client.evaluate(() => chatAtBottom()), `${name}: expanding must preserve follow`);
       else assert.equal(await client.evaluate(() => chatTop()), before.top, `${name}: expanding preserves non-bottom position`);
-      assert.equal(typeof releaseActivityStream, 'function');
-      const release = releaseActivityStream;
-      releaseActivityStream = undefined;
-      release();
+      const [releaseStream] = await pending;
+      releaseStream();
       await client.locator('main article.assistant').getByText(prompt + ' complete.', { exact: false }).waitFor();
       if (mode === 'bottom') {
         assert(await client.evaluate(() => chatAtBottom()), `${name}: actual streamed text must keep following`);
@@ -1589,7 +1588,6 @@ try {
   );
 
   await p.click('#backChat');
-  const blocked = (phase) => once(model, phase, { signal: AbortSignal.timeout(10000) });
   const events = () => readFileSync(root + '/events', 'utf8').trim().split('\n');
   const submit = async (button, path) => {
     const [response] = await Promise.all([p.waitForResponse(url + path), p.click(button)]);
@@ -1767,6 +1765,8 @@ try {
     paintActivity();
   });
   await p.locator('#workActivity').getByText('Connection lost · activity unavailable', { exact: true }).waitFor();
+  await p.locator('#activityDetails').getByText('Last known · Page unchanged', { exact: true }).waitFor();
+  await p.locator('#activityDetails').getByText('Last known recent activity', { exact: true }).waitFor();
   await p.evaluate(() => { connected = true; paintActivity(); });
   await p.locator('#activityDetails').getByText('Page update outcome unknown', { exact: true }).first().waitFor({ timeout: 9000 });
   await a.expect(/Activity fixture finished/);
@@ -1804,9 +1804,13 @@ try {
   assert(!/private/.test(await p.locator('#workActivity').textContent()));
   assert.equal(await p.locator('#activityAnnouncement').textContent(), '1 activity in progress');
   await p.evaluate((saved) => transcript({ activity: saved }), activitySnapshot);
+  await p.click('#activityToggle');
+  assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'true');
+  assert.equal(await p.locator('#activityDetails').isVisible(), true);
   await p.click('#sessions');
   await card('Rules').click();
   assert.equal(await p.getAttribute('#activityToggle', 'aria-expanded'), 'false');
+  assert.equal(await p.locator('#activityDetails').evaluate((el) => el.hidden), true);
   assert(!/Page update outcome unknown/.test(await p.locator('#workActivity').textContent()), 'other session does not inherit activity');
   await p.click('#sessions');
   await card('Castle').click();

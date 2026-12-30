@@ -172,7 +172,7 @@ function paintActivity() {
   if (recent.length) {
     const heading = document.createElement('p');
     heading.textContent = online ? 'Recent activity' : 'Last known recent activity';
-    const list = document.createElement('ol');
+    const list = document.createElement('ul');
     for (const text of recent) {
       const item = document.createElement('li');
       item.textContent = text;

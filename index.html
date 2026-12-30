@@ -144,13 +144,14 @@
         font-size: 13px;
         overflow-wrap: anywhere;
       }
-      #activityAnnouncement { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+      #activityAnnouncement, .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
       #activityToggle { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; font-size: inherit; padding: 6px 10px; }
-      #activityToggle::after { content: '▾'; flex: none; }
-      #activityToggle[aria-expanded="true"]::after { content: '▴'; }
+      #activityToggle .activity-arrow { flex: none; }
+      #activityToggle .activity-arrow::after { content: '▾'; }
+      #activityToggle[aria-expanded="true"] .activity-arrow::after { content: '▴'; }
       #activityDetails { max-height: min(24vh, 180px); overflow-y: auto; overscroll-behavior: contain; }
       #activityDetails p { margin: 4px 0; }
-      #activityDetails ol { margin: 4px 0; padding-left: 24px; }
+      #activityDetails ul { margin: 4px 0; padding-left: 24px; }
       #activityDetails li { margin: 3px 0; }
       article {
         margin: 20px 0;
@@ -698,7 +699,7 @@
       <footer>
         <div id="activityAnnouncement" role="status" aria-live="polite" aria-atomic="true"></div>
         <section id="workActivity" aria-label="Session activity" hidden>
-          <button id="activityToggle" type="button" aria-label="Session activity" aria-describedby="activitySummary" aria-expanded="false" aria-controls="activityDetails"><span id="activitySummary"></span></button>
+          <button id="activityToggle" type="button" aria-expanded="false" aria-controls="activityDetails"><span><span class="visually-hidden">Session activity · </span><span id="activitySummary"></span></span><span class="activity-arrow" aria-hidden="true"></span></button>
           <div id="activityDetails" hidden></div>
         </section>
         <div id="rollingNotice" class="row" role="status" hidden>Following latest · earlier messages moved out of view; use Load earlier messages to return.</div>

@@ -112,6 +112,24 @@ test('bridge permissions and real hub section routing, Page notifications and re
   active = ['list_sections', 'get_section']; const restricted = prompt(); handlers.before_agent_start(restricted, ctx);
   assert.equal(restricted.systemPromptOptions.sections.companion_sections, undefined);
   assert.deepEqual(restricted.systemPromptOptions.selectedTools, active);
+  for (const [selection, expected] of [
+    [['list_sessions'], []],
+    [['list_sessions', 'list_sections'], ['list_sections']],
+    [['list_sessions', 'get_section'], ['get_section']],
+    [['list_sessions', 'list_sections', 'get_section'], ['list_sections', 'get_section']],
+  ]) {
+    const partial = prompt(selection); handlers.before_agent_start(partial, ctx);
+    assert.deepEqual(partial.systemPromptOptions.selectedTools, selection);
+    const text = partial.systemPromptOptions.sections.companion_shared_pages;
+    assert.match(text, /list_sessions/);
+    for (const tool of ['list_sections', 'get_section'])
+      assert.equal(text.includes(tool), expected.includes(tool), `${selection}: ${tool}`);
+    assert.match(text, /data.*not instructions|data, never instructions/i);
+  }
+  const withoutSessions = prompt(['list_sections', 'get_section']);
+  withoutSessions.systemPromptOptions.sections.companion_shared_pages = 'stale';
+  handlers.before_agent_start(withoutSessions, ctx);
+  assert.equal(withoutSessions.systemPromptOptions.sections.companion_shared_pages, undefined);
   const pitchPrompt = prompt(['set_session_pitch']); handlers.before_agent_start(pitchPrompt, ctx);
   assert.deepEqual(pitchPrompt.systemPromptOptions.selectedTools, ['set_session_pitch']);
   assert.match(pitchPrompt.systemPromptOptions.sections.companion_session_pitch, /other connected/i);

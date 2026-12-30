@@ -70,6 +70,12 @@ test('session pitch is own-connection-only, transient, validated and never reads
   assert.equal((await roster()).pitch,'');
   assert.deepEqual(await access.tool('s','set_session_pitch',{pitch:'Investigating tests'}),{pitch:'Investigating tests'});
   assert.equal((await roster()).pitch,'Investigating tests');
+  assert.deepEqual(await access.tool('s','set_session_pitch',{pitch:'  Designing  APIs  '}),{pitch:'Designing  APIs'});
+  assert.equal((await roster()).pitch,'Designing  APIs');
+  assert.deepEqual(await access.tool('s','set_session_pitch',{pitch:'   '}),{pitch:''});
+  assert.equal((await roster()).pitch,'');
+  await assert.rejects(access.tool('s','set_session_pitch',{pitch:'  '+ 'x'.repeat(179)}),/pitch|invalid/i);
+  await assert.rejects(access.tool('s','set_session_pitch',{pitch:'  x\n'}),/pitch|invalid/i);
   await access.tool('s','set_session_pitch',{pitch:'Designing APIs'});
   assert.equal((await roster()).pitch,'Designing APIs');
   for (const args of [{pitch:'x',source:'r'},{pitch:'x',target:'r'},{pitch:'x',session:'r'},{},{pitch:null},{pitch:'a'.repeat(181)},{pitch:'line\nbreak'},{pitch:'\u0085'},{pitch:'\u2028'}])

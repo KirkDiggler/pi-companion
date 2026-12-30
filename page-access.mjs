@@ -13,7 +13,7 @@ export function pageAccess(sessions, readPage = read, readRevision = currentRevi
           typeof args.pitch !== 'string' || [...args.pitch].length > 180 ||
           /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(args.pitch))
         throw Error('Invalid pitch: use one line up to 180 characters.');
-      entry.pitch = args.pitch;
+      entry.pitch = args.pitch.trim();
       return { pitch: entry.pitch };
     }
     if (operation === 'list_sessions') {

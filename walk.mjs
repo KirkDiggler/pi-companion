@@ -1175,6 +1175,141 @@ try {
   await wide.locator('.shape [data-anchor="document--reader"]').click();
   assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
   await wide.fill('#question', 'Desktop connection draft');
+  // Adjust the split in place without disturbing the real map selection or drafts.
+  const divider = wide.getByRole('separator', { name: 'Resize conversation and work panes' });
+  const resetSplit = wide.getByRole('button', { name: 'Reset split' });
+  const chatWidth = () => wide.locator('#live').evaluate((el) => el.getBoundingClientRect().width);
+  // Review regressions: long synthetic content makes reflow observable in a real split.
+  await divider.focus();
+  await divider.press('End');
+  const reviewDraft = 'A long private draft that wraps as the conversation becomes narrower. '.repeat(2);
+  await wide.fill('#composer textarea', reviewDraft);
+  const reviewStart = await wide.evaluate(() => {
+    const article = document.createElement('article');
+    article.id = 'splitFollowFixture';
+    article.textContent = 'A synthetic response with enough words to wrap differently while the divider moves. '.repeat(50);
+    document.querySelector('main').append(article);
+    chatScroll.scrollTop = chatScroll.scrollHeight;
+    return { height: document.querySelector('#composer textarea').getBoundingClientRect().height, max: chatScroll.scrollHeight - chatScroll.clientHeight };
+  });
+  await divider.press('ArrowLeft');
+  const reviewKeyboard = await wide.evaluate(() => ({ distance: chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop }));
+  await divider.press('End');
+  await wide.evaluate(() => {
+    chatScroll.scrollTop = chatScroll.scrollHeight;
+    window.splitWrites = [];
+    window.originalSplitSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (this === localStorage && key === 'companion.splitWidth') window.splitWrites.push(value);
+      return window.originalSplitSetItem.call(this, key, value);
+    };
+  });
+  const reviewBox = await divider.boundingBox();
+  await wide.mouse.move(reviewBox.x + reviewBox.width / 2, reviewBox.y + reviewBox.height / 2);
+  await wide.mouse.down();
+  await wide.mouse.move(reviewBox.x + reviewBox.width / 2 - 520, reviewBox.y + reviewBox.height / 2, { steps: 4 });
+  const duringDrag = await wide.evaluate(() => {
+    const draft = document.querySelector('#composer textarea');
+    const height = draft.getBoundingClientRect().height, old = draft.style.height;
+    draft.style.height = 'auto';
+    const required = draft.scrollHeight + 3;
+    draft.style.height = old;
+    return { writes: splitWrites.length, height, required, distance: chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop };
+  });
+  await wide.mouse.up();
+  const afterDrag = await wide.evaluate(() => {
+    transcript({ append: { role: 'assistant', text: 'Synthetic follow check' } });
+    return { writes: splitWrites.length, distance: chatScroll.scrollHeight - chatScroll.clientHeight - chatScroll.scrollTop,
+      stored: localStorage.getItem('companion.splitWidth') };
+  });
+  await divider.press('End');
+  const readerBefore = await wide.evaluate(() => { chatScroll.scrollTop = 300; return chatScroll.scrollTop; });
+  const narrowedBox = await divider.boundingBox();
+  await wide.mouse.move(narrowedBox.x + narrowedBox.width / 2, narrowedBox.y + narrowedBox.height / 2);
+  await wide.mouse.down();
+  await wide.mouse.move(narrowedBox.x + narrowedBox.width / 2 - 400, narrowedBox.y + narrowedBox.height / 2, { steps: 4 });
+  await wide.mouse.up();
+  const readerAfter = await wide.evaluate(() => {
+    const afterResize = chatScroll.scrollTop;
+    transcript({ append: { role: 'assistant', text: 'Synthetic reader check' } });
+    return { afterResize, afterOutput: chatScroll.scrollTop };
+  });
+  const modifiers = await wide.evaluate(() => {
+    const results = [];
+    for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+      for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End']) {
+        const before = live.getBoundingClientRect().width;
+        const event = new KeyboardEvent('keydown', { key, [modifier]: true, bubbles: true, cancelable: true });
+        splitDivider.dispatchEvent(event);
+        results.push({ modifier, key, prevented: event.defaultPrevented, before, after: live.getBoundingClientRect().width });
+      }
+    }
+    Storage.prototype.setItem = window.originalSplitSetItem;
+    document.querySelector('#splitFollowFixture').remove();
+    for (const article of document.querySelectorAll('main article'))
+      if (['Synthetic follow check', 'Synthetic reader check'].includes(article.textContent)) article.remove();
+    return results.filter((r) => r.prevented || Math.abs(r.before - r.after) > 1);
+  });
+  const reviewFailures = [];
+  if (!(reviewStart.max > 300 && reviewKeyboard.distance < 2 && duringDrag.distance < 2 && afterDrag.distance < 2)) reviewFailures.push('bottom-follow lost on narrowing or subsequent output');
+  if (!(duringDrag.height > reviewStart.height + 5 && Math.abs(duringDrag.height - duringDrag.required) < 3)) reviewFailures.push('draft was not remeasured after narrowing');
+  if (Math.abs(readerBefore - readerAfter.afterResize) >= 2 || Math.abs(readerBefore - readerAfter.afterOutput) >= 2) reviewFailures.push('reader scrolled up moved during resize');
+  if (duringDrag.writes !== 0 || afterDrag.writes !== 1 || !afterDrag.stored) reviewFailures.push('drag must persist once at completion, never per pointermove');
+  if (modifiers.length) reviewFailures.push('modified keys were consumed or resized');
+  console.log('split review regression measurements', JSON.stringify({ reviewStart, reviewKeyboard, duringDrag, afterDrag, readerBefore, readerAfter, modifiers }));
+  assert.deepEqual(reviewFailures, [], 'split review regressions');
+  await resetSplit.click();
+  await wide.fill('#composer textarea', 'desktop Rules draft\nsecond line\nthird line');
+  console.log('PASS bottom-follow, scrolled reader, draft remeasurement, modifier shortcuts and drag persistence');
+  const initialWidth = await chatWidth();
+  assert(Math.abs(initialWidth - 1280 * .42) < 2, 'default matches the original split');
+  const box = await divider.boundingBox();
+  await wide.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await wide.mouse.down();
+  await wide.mouse.move(box.x + box.width / 2 + 100, box.y + box.height / 2, { steps: 8 });
+  await wide.mouse.up();
+  await wide.evaluate(() => { window.splitScreenshotScroll = workspace.scrollTop; workspace.scrollTop = 0; });
+  await wide.screenshot({ path: '.superpowers/pane-width-drag.png' });
+  await wide.evaluate(() => { workspace.scrollTop = window.splitScreenshotScroll; });
+  const draggedWidth = await chatWidth();
+  assert(draggedWidth > initialWidth + 90, 'pointer drag changes conversation width');
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
+  assert.equal(await wide.inputValue('#composer textarea'), 'desktop Rules draft\nsecond line\nthird line');
+  await divider.focus();
+  await divider.press('ArrowLeft');
+  assert(await chatWidth() < draggedWidth - 10, 'arrow keys resize the split');
+  await divider.press('Home');
+  assert(await chatWidth() >= 359 && await chatWidth() <= 362, 'Home clamps conversation to its minimum');
+  await divider.press('End');
+  assert((await wide.locator('#workspace').boundingBox()).width >= 359, 'End leaves the workspace usable');
+  await wide.setViewportSize({ width: 1100, height: 800 });
+  const immediateResize = await wide.evaluate(() => ({ chat: live.getBoundingClientRect().width, work: workspace.getBoundingClientRect().width }));
+  assert(immediateResize.chat >= 359 && immediateResize.work >= 359, `both panes stay usable before resize notification: ${JSON.stringify(immediateResize)}`);
+  await wide.waitForFunction(() => splitDivider.getAttribute('aria-valuemax') === '728' && splitDivider.getAttribute('aria-valuenow') === '728');
+  const settledResize = await wide.evaluate(() => ({ chat: live.getBoundingClientRect().width, work: workspace.getBoundingClientRect().width }));
+  assert(settledResize.chat >= 359 && settledResize.work >= 359, `settled resize retains both minimums: ${JSON.stringify(settledResize)}`);
+  await wide.setViewportSize({ width: 1280, height: 800 });
+  await wide.waitForFunction(() => splitDivider.getAttribute('aria-valuemax') === '908' && splitDivider.getAttribute('aria-valuenow') === '908');
+  assert((await wide.locator('#workspace').boundingBox()).width >= 359, 'restoring viewport retains usable panes');
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  assert.equal(await wide.inputValue('#question'), 'Desktop connection draft');
+  console.log('PASS immediate and settled resize pane widths', JSON.stringify({ immediateResize, settledResize }));
+  await resetSplit.click();
+  assert(Math.abs(await chatWidth() - initialWidth) < 2, 'reset restores original split');
+  await divider.focus();
+  await divider.press('ArrowRight');
+  const savedWidth = await chatWidth();
+  assert.equal(await p.evaluate(() => localStorage.getItem('companion.splitWidth')), null, 'split preference stays in its browser profile');
+  await wide.reload();
+  await wide.locator('[data-panel="preview"]').click();
+  await wide.locator('.shape [data-anchor="document--reader"]').click();
+  assert(Math.abs(await chatWidth() - savedWidth) < 2, 'browser-local preference survives reload');
+  await resetSplit.click();
+  assert(Math.abs(await chatWidth() - initialWidth) < 2, 'reset works after reload');
+  await wide.fill('#composer textarea', 'desktop Rules draft\nsecond line\nthird line');
+  await wide.fill('#question', 'Desktop connection draft');
+  console.log('PASS split pointer, keyboard, clamp, resize, reset, persistence and selection');
   const paneGeometry = await wide.evaluate(() => {
     const chat = document.querySelector('#live').getBoundingClientRect();
     const work = document.querySelector('#workspace').getBoundingClientRect();
@@ -1193,6 +1328,8 @@ try {
   await wide.setViewportSize({ width: 1099, height: 800 });
   await wide.waitForFunction(() => document.querySelector('#live').hidden);
   assert(!(await wide.isVisible('#focusWorkspace')), 'focus control is hidden below the split breakpoint');
+  assert(!(await divider.isVisible()), 'divider is absent from narrow layout');
+  await wide.screenshot({ path: '.superpowers/pane-width-narrow.png' });
   assert.notEqual(await wide.locator('#workarea').evaluate((el) => getComputedStyle(el).display), 'grid', 'narrow workspace is not split');
   assert.equal(await wide.innerText('#fit'), 'Actual size');
   const narrowFit = await shapeWidth();
@@ -1251,6 +1388,13 @@ try {
     return { chat: chat.scrollTop, work: work.scrollTop, before };
   });
   assert(independent.chat > 0 && independent.work > 0 && independent.work === independent.before, 'panes scroll independently');
+  const beforeSplitScroll = await wide.evaluate(() => ({ chat: chatScroll.scrollTop, work: workspace.scrollTop }));
+  await wide.evaluate(() => splitDivider.focus({ preventScroll: true }));
+  await divider.press('ArrowLeft');
+  const afterSplitScroll = await wide.evaluate(() => ({ chat: chatScroll.scrollTop, work: workspace.scrollTop }));
+  assert(Math.abs(beforeSplitScroll.chat - afterSplitScroll.chat) < 2 && Math.abs(beforeSplitScroll.work - afterSplitScroll.work) < 2, `adjustment preserves pane scroll: ${JSON.stringify({beforeSplitScroll, afterSplitScroll})}`);
+  assert.match(await wide.innerText('#selection'), /Document.*Reader/s);
+  const sessionSplitWidth = await chatWidth();
   // Exercise focus through real navigation and a session switch with a multiline draft.
   const focusBefore = await wide.evaluate(async () => {
     const chat = document.querySelector('#chatScroll');
@@ -1286,6 +1430,7 @@ try {
   await wide.click('#focusWorkspace');
   assert.notEqual(await wide.locator('#focusWorkspace').evaluate((el) => getComputedStyle(el).backgroundColor), focusStyle, 'pressed focus state is visually distinct');
   assert(!(await wide.isVisible('#composer textarea')));
+  assert(!(await divider.isVisible()), 'focus mode hides the divider');
   await wide.click('#openPage');
   await wide.locator('#document h1').waitFor();
   await wide.setViewportSize({ width: 1099, height: 800 });
@@ -1346,6 +1491,8 @@ try {
   await wide.locator('[data-panel="preview"]').click();
   await wide.locator('.shape [data-anchor="document--reader"]').click();
   assert(await wide.isVisible('#focusWorkspace'), 'focus control is displayed in split view');
+  assert(Math.abs(await chatWidth() - sessionSplitWidth) < 2, 'width preference survives session switching');
+  await resetSplit.click();
   const positions = await wide.evaluate(async () => {
     const chat = document.querySelector('#chatScroll'), work = document.querySelector('#workspace');
     chat.scrollTop = 250; work.scrollTop = 160;

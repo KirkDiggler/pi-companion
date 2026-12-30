@@ -250,15 +250,18 @@
         display: flex;
         flex-direction: column;
       }
-      #focusWorkspace { display: none; }
+      #focusWorkspace, #resetSplit, #splitDivider { display: none; }
       /* Keep in sync with wideLayout in phone.js. */
       @media (min-width: 1100px) {
         body:has(#workarea.split) { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
-        #workarea.split { display: grid; grid-template-columns: minmax(360px, 42%) minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
-        #workarea.split #live { min-height: 0; height: 100%; border-right: 1px solid var(--edge); }
+        #workarea.split { display: grid; grid-template-columns: clamp(360px, var(--chat-width, 42%), calc(100% - 372px)) 12px minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
+        #workarea.split #live { min-height: 0; height: 100%; min-width: 0; }
         #workarea.split #chatScroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
         #workarea.split #workspace { min-width: 0; width: 100%; max-width: none; height: 100%; overflow: auto; overscroll-behavior: contain; }
-        #workarea.split #focusWorkspace { display: inline-block; }
+        #workarea.split #focusWorkspace, #workarea.split:not(.focus-workspace) #resetSplit { display: inline-block; }
+        #workarea.split:not(.focus-workspace) #splitDivider { display: block; cursor: col-resize; touch-action: none; background: var(--edge); border-inline: 5px solid #10191e; position: relative; }
+        #splitDivider::after { content: ""; position: absolute; top: 50%; left: 50%; width: 4px; height: 36px; transform: translate(-50%, -50%); border-radius: 4px; background: var(--mint); }
+        #splitDivider:focus-visible { outline: 2px solid var(--mint); outline-offset: -2px; }
         #workarea.split.focus-workspace { grid-template-columns: minmax(0, 1fr); }
         #workarea.split.focus-workspace #live { display: none; }
         #workarea.split #drawing { max-height: 55dvh; }
@@ -282,6 +285,7 @@
       #openArtifact,
       #backChat,
       #focusWorkspace,
+      #resetSplit,
       #revisions,
       #latest {
         padding: 7px 10px;
@@ -736,9 +740,10 @@
         <output id="result"></output>
       </footer>
     </div>
+    <div id="splitDivider" role="separator" aria-label="Resize conversation and work panes" aria-orientation="vertical" aria-controls="live" tabindex="0" title="Drag or use arrow keys to resize; Home/End for limits"></div>
     <section id="workspace" hidden>
       <nav>
-        <button id="backChat">← Conversation</button><button id="focusWorkspace" type="button" aria-pressed="false">Focus work</button><button id="latest" hidden>Latest</button
+        <button id="backChat">← Conversation</button><button id="focusWorkspace" type="button" aria-pressed="false">Focus work</button><button id="resetSplit" type="button">Reset split</button><button id="latest" hidden>Latest</button
         ><button id="revisions">Revisions</button>
       </nav>
       <div id="origin"></div>

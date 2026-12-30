@@ -2,6 +2,7 @@
 import { chromium } from 'playwright-core';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { activity } from './activity.mjs';
 const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
 const files = new Map(Object.entries({ '/':'index.html', '/phone.js':'phone.js', '/page.js':'page.js', '/map.js':'map.js', '/board.js':'board.js', '/map.css':'map.css', '/markdown.js':'node_modules/markdown-it/dist/browser/markdown-it.umd.min.js' }));
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', headless: true, args: ['--disable-background-networking'] });
@@ -18,7 +19,7 @@ try {
     if (window.top !== window || location.origin !== 'http://probe.invalid') return;
     sessionStorage.setItem('access', 'synthetic');
     const native = fetch.bind(window), streams = {};
-    window.synthetic = { streams, histories: {}, emit(id, data) { streams[id].enqueue(new TextEncoder().encode(JSON.stringify(data) + '\n')); }, close(id) { streams[id].close(); } };
+    window.synthetic = { streams, histories: {}, emit(id, data) { streams[id].enqueue(new TextEncoder().encode(JSON.stringify(data) + '\n')); }, emitMany(id, records) { streams[id].enqueue(new TextEncoder().encode(records.map(JSON.stringify).join('\n') + '\n')); }, close(id) { streams[id].close(); } };
     window.fetch = async (url, options) => {
       const path = new URL(url, location.href).pathname;
       if (path === '/events' || path.startsWith('/events/')) {
@@ -41,7 +42,7 @@ try {
   history[1] = { role: 'assistant', text: 'Oldest map answer', mapReply: {...ref, replyId: 'r'}, inherited: true };
   history[2] = { role: 'assistant', text: 'Prior map link', mapLink: {source:{...ref, replyId:'r'}, revision:'b'.repeat(40), panel:'p', anchor:'a', name:'New point'} };
   await page.goto('http://probe.invalid/', { waitUntil: 'load' });
-  await page.evaluate(({ids, history}) => { synthetic.histories[ids[0]] = history; synthetic.histories[ids[1]] = Array.from({length:120}, (_, i) => ({role:'user',text:'Other session ' + i})); location.hash = ids[0]; }, {ids, history});
+  await page.evaluate(({ids, history}) => { synthetic.histories[ids[0]] = history; synthetic.histories[ids[1]] = Array.from({length:120}, (_, i) => ({role:i % 2 ? 'assistant' : 'user',text:(i % 2 ? 'Earlier reply ' : 'Other session ') + i})); location.hash = ids[0]; }, {ids, history});
   await page.waitForFunction(() => document.querySelectorAll('main article').length > 0);
   assert.equal(await page.locator('main article').count(), 50);
   assert.equal(await page.locator('main article').first().innerText().then(s => s.includes('Message 1950')), true);
@@ -70,17 +71,76 @@ try {
   assert.equal(await page.getByText('Concurrent append').count(), 1);
   assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
   await page.evaluate(id => location.hash = id, ids[1]);
-  await page.getByText('Other session 119', {exact:false}).waitFor();
+  await page.getByText('Earlier reply 119', {exact:false}).waitFor();
   assert.equal(await page.locator('main article').count(), 50);
   await page.setViewportSize({ width: 1280, height: 700 });
   await page.evaluate(() => { artifactOpen = true; workarea.classList.add('split'); chatScroll.scrollTop = 180; });
+  const multilineDraft = 'private multiline draft\nsecond line\nthird line';
+  await page.fill('#composer textarea', multilineDraft);
+  await page.evaluate(id => synthetic.emit(id, {activity:{active:['Page update 1'], recent:['Tool finished']},waiting:false}), ids[1]);
+  await page.getByText('1 activity in progress').first().waitFor();
   const splitAnchor = await page.locator('main article').first().evaluate(el => el.getBoundingClientRect().top);
   await page.locator('#loadEarlier').evaluate(el => el.click());
+  assert.equal(await page.locator('main article').count(), 100);
   assert(Math.abs((await page.locator('main article').nth(50).evaluate(el => el.getBoundingClientRect().top)) - splitAnchor) < 3, 'split pane anchor survives prepend');
+  assert.equal(await page.getByText('Earlier reply 21', {exact:true}).count(), 1, 'loaded earlier replies remain accessible');
+  // Keep a visible loaded reply as the reading marker through resize, activity and a live message.
+  await page.getByText('Earlier reply 41', {exact:true}).evaluate(el => { chatScroll.scrollTop += el.getBoundingClientRect().top - chatScroll.getBoundingClientRect().top - 100; });
+  const marker = page.getByText('Earlier reply 41', {exact:true});
+  const position = () => marker.evaluate(el => el.getBoundingClientRect().top);
+  const beforeInteractions = await position();
+  await page.locator('#splitDivider').press('ArrowRight');
+  assert(Math.abs(await position() - beforeInteractions) < 3, 'resize preserves reading position for unchanged wrapping');
+  await page.locator('#activityToggle').click();
+  assert.equal(await page.getAttribute('#activityToggle', 'aria-expanded'), 'true');
+  assert(Math.abs(await position() - beforeInteractions) < 3, 'expanding activity preserves reading position');
+  await page.evaluate(id => synthetic.emit(id, {append:{role:'assistant',text:'Split live reply'},activity:{active:['Page update 1'],recent:['Tool finished']},waiting:false}), ids[1]);
+  await page.waitForFunction(() => document.querySelector('#newerCount').textContent.includes('1 newer'));
+  assert(Math.abs(await position() - beforeInteractions) < 3, 'pending live reply preserves the split reading position');
+  await page.locator('#loadNewer').evaluate(el => el.click());
+  await page.getByText('Split live reply').waitFor();
+  assert(Math.abs(await position() - beforeInteractions) < 3, 'live message does not pull a reader to the bottom');
+  assert.equal(await page.inputValue('#composer textarea'), multilineDraft);
+  assert.equal(await page.getByText('Earlier reply 21', {exact:true}).count(), 1);
+  // Exercise the combined stream path with real activity snapshots in the same
+  // split pane: never suppress while reading, but coalesce at the bottom.
+  const tracker = activity();
+  tracker.start('tool-1', 'bash'); tracker.end('tool-1', false);
+  const firstActivity = tracker.view();
+  tracker.start('tool-2', 'bash'); tracker.end('tool-2', false);
+  const secondActivity = tracker.view();
+  const streaming = (text, state) => ({running:true, waiting:false, activity:state, draft:{role:'assistant', text}});
+  await page.evaluate(() => {
+    window.originalReplace = Element.prototype.replaceChildren;
+    window.draftRenders = 0;
+    Element.prototype.replaceChildren = function (...nodes) {
+      if (this.id === 'draft') window.draftRenders++;
+      return window.originalReplace.apply(this, nodes);
+    };
+  });
+  await page.evaluate(([id, records]) => synthetic.emitMany(id, records),
+    [ids[1], [streaming('reading one', firstActivity), streaming('reading two', firstActivity)]]);
+  await page.waitForFunction(() => document.querySelector('#draft').textContent.includes('reading two'));
+  assert.equal(await page.evaluate(() => draftRenders), 2, 'a reader away from the bottom sees every streamed draft');
+  assert(Math.abs(await position() - beforeInteractions) < 3, 'streamed drafts preserve the split reading position');
+  await page.evaluate(() => { chatScroll.scrollTop = chatScroll.scrollHeight; draftRenders = 0; });
+  await page.evaluate(([id, records]) => synthetic.emitMany(id, records),
+    [ids[1], [streaming('follow one', firstActivity), streaming('follow two', firstActivity)]]);
+  await page.waitForFunction(() => document.querySelector('#draft').textContent.includes('follow two'));
+  assert.equal(await page.evaluate(() => draftRenders), 1, 'following with unchanged recent coalesces drafts in split view');
+  await page.evaluate(() => { draftRenders = 0; });
+  await page.evaluate(([id, records]) => synthetic.emitMany(id, records),
+    [ids[1], [streaming('recent one', firstActivity), streaming('recent two', secondActivity)]]);
+  await page.waitForFunction(() => document.querySelector('#draft').textContent.includes('recent two'));
+  assert.equal(await page.evaluate(() => draftRenders), 2, 'a recent activity change retains both renders');
+  assert.deepEqual(await page.locator('#activityDetails li').allTextContents(), secondActivity.recent);
+  assert.equal(await page.inputValue('#composer textarea'), multilineDraft);
+  await page.evaluate(() => { Element.prototype.replaceChildren = originalReplace; });
   await page.locator('#loadEarlier').evaluate(el => el.click());
-  assert.equal(await page.locator('main article').count(), 120);
+  assert.equal(await page.locator('main article').count(), 121);
   assert.equal(await page.locator('#loadEarlier').isHidden(), true);
   assert.match(await page.locator('main article').first().innerText(), /Other session 0/);
+  assert.equal(await page.getByText('Earlier reply 1', {exact:true}).count(), 1);
   await page.evaluate(id => { synthetic.histories[id].push({role:'assistant',text:'While away'}); location.hash = id; }, ids[0]);
   await page.locator('#loadNewer').waitFor();
   await page.locator('#loadNewer').evaluate(el => el.click());
@@ -133,7 +193,8 @@ try {
   // A reader away from the bottom keeps their existing context.
   await page.evaluate(() => scrollTo(0, 250));
   assert.equal(await page.evaluate(() => chatAtBottom()), false);
-  await page.evaluate(() => { for (let i = 0; i < 300; i++) transcript({append:{role:'assistant',text:'Live '+i},waiting:false}); });
+  await page.evaluate(id => synthetic.emitMany(id, Array.from({length:300}, (_, i) => ({append:{role:'assistant',text:'Live '+i},waiting:false}))), ids[0]);
+  await page.waitForFunction(() => document.querySelector('#newerCount').textContent.includes('250 newer'));
   assert(await page.locator('main article').count() <= 100, 'live auto-render has a bounded budget');
   assert.equal(await page.locator('#loadNewer').isVisible(), true);
   await page.evaluate(() => transcript({draft:{role:'assistant',text:'Draft behind a gap'},waiting:false}));
@@ -141,7 +202,7 @@ try {
   assert.match(await page.locator('#newerCount').innerText(), /250 newer.*live response hidden/);
   await page.evaluate(() => { window.keptMain = document.querySelector('main'); synthetic.histories[active] = views.get(active).lines.slice(); });
   await page.evaluate(id => location.hash = id, ids[1]);
-  await page.getByText('Other session 119', {exact:false}).waitFor();
+  await page.getByText('Earlier reply 119', {exact:false}).waitFor();
   await page.evaluate(id => location.hash = id, ids[0]);
   await page.waitForFunction(() => active === '11111111-1111-4111-8111-111111111111' && loaded);
   assert.equal(await page.evaluate(() => document.querySelector('main') === window.keptMain), true, 'session restore reuses loaded nodes');
@@ -151,6 +212,18 @@ try {
   await page.locator('#loadEarlier').evaluate(el => el.click());
   assert.match(await page.locator('main article').first().innerText(), /Live 200/);
   assert.equal(await page.inputValue('#composer textarea'), 'unsent draft');
+  // Exercise an actual fresh stream: an empty snapshot followed by restored history.
+  const fresh = await context.newPage();
+  await fresh.goto('http://probe.invalid/', {waitUntil:'load'});
+  await fresh.evaluate(id => { location.hash = id; }, ids[0]);
+  await fresh.waitForFunction(() => loaded && views.get(active)?.lines?.length === 0);
+  await fresh.evaluate(([id, lines]) => synthetic.emit(id, {history:lines, waiting:false}), [ids[0], history]);
+  await fresh.waitForFunction(() => views.get(active)?.lines?.length === 2000);
+  assert.equal(await fresh.locator('main article').count(), 50, 'fresh empty snapshot followed by full catch-up remains bounded');
+  assert.match(await fresh.locator('main article').first().innerText(), /Message 1950/);
+  await fresh.locator('#loadEarlier').evaluate(el => el.click());
+  assert.equal(await fresh.locator('main article').count(), 100, 'earlier catch-up remains accessible');
+  await fresh.close();
   assert.deepEqual(errors, []);
   console.log('PASS synthetic 2k transcript: bounded rendering, old map index, pagination anchor, append, replay, drafts and session isolation');
   // A live follower must keep seeing final messages, without unbounded DOM growth.
@@ -158,7 +231,21 @@ try {
   await live.goto('http://probe.invalid/', {waitUntil:'load'});
   await live.evaluate(id => { synthetic.histories[id] = Array.from({length:50}, (_, i) => ({role:'user',text:'Live baseline '+i})); location.hash = id; }, ids[0]);
   await live.waitForFunction(() => document.querySelectorAll('main article').length === 50);
-  await live.evaluate(() => { chatBottom(); for (let i = 0; i < 200; i++) transcript({append:{role:'assistant',text:'Following live '+i}, draft:{role:'assistant',text:'Streaming draft'},waiting:false}); transcript({append:{role:'assistant',text:'Final after draft'},waiting:false}); });
+  await live.evaluate(([id, state]) => {
+    chatBottom();
+    window.renderedDrafts = [];
+    const original = Element.prototype.replaceChildren;
+    Element.prototype.replaceChildren = function (...nodes) {
+      if (this.id === 'draft' && nodes.length) renderedDrafts.push(nodes.map(node => node.textContent).join('').trim());
+      return original.apply(this, nodes);
+    };
+    const common = {running:true, waiting:false, activity:state};
+    const appends = Array.from({length:200}, (_, i) => ({...common, append:{role:'assistant',text:'Following live '+i}}));
+    const drafts = [1, 2, 3].map(i => ({...common, draft:{role:'assistant',text:'Following draft '+i}}));
+    synthetic.emitMany(id, [...appends, ...drafts, {...common, append:{role:'assistant',text:'Final after draft'}}]);
+  }, [ids[0], firstActivity]);
+  await live.getByText('Final after draft', {exact:true}).waitFor();
+  assert.deepEqual(await live.evaluate(() => renderedDrafts), ['Following draft 3'], 'burst optimization survives rolling live history');
   assert(await live.locator('main article').count() <= 100, 'following does not grow the DOM without bound');
   assert.match(await live.locator('main article').last().innerText(), /Final after draft/, 'live final remains visible');
   assert.equal(await live.locator('#loadNewer').isHidden(), true);

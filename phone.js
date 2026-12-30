@@ -282,6 +282,83 @@ function paintRoster() {
 const wideLayout = matchMedia('(min-width: 1100px)');
 const workarea = $('#workarea'), chatScroll = $('#chatScroll');
 let artifactOpen = false, workspacePosition = 0, chatPosition = 0;
+// Keep a preferred percentage, clamping only the rendered width as the viewport changes.
+const divider = $('#splitDivider'), splitKey = 'companion.splitWidth';
+let splitPreference = 0.42;
+try {
+  const saved = localStorage.getItem(splitKey);
+  if (saved !== null && Number.isFinite(Number(saved)) && Number(saved) > 0 && Number(saved) < 1)
+    splitPreference = Number(saved);
+} catch {} // Storage may be unavailable in private or restricted browsers.
+function updateSplit() {
+  if (!splitView() || workarea.classList.contains('focus-workspace')) return;
+  const width = workarea.clientWidth, min = 360, max = Math.max(min, width - 12 - 360);
+  const pixels = Math.max(min, Math.min(max, width * splitPreference));
+  const follow = chatAtBottom(), chat = chatScroll.scrollTop, workspace = $('#workspace').scrollTop;
+  workarea.style.setProperty('--chat-width', pixels + 'px');
+  divider.setAttribute('aria-valuemin', String(min));
+  divider.setAttribute('aria-valuemax', String(max));
+  divider.setAttribute('aria-valuenow', String(Math.round(pixels)));
+  divider.setAttribute('aria-valuetext', Math.round(pixels / width * 100) + '% conversation');
+  resizeDraft();
+  if (follow) chatBottom();
+  else chatScroll.scrollTop = chat;
+  $('#workspace').scrollTop = workspace;
+}
+function setSplit(pixels) {
+  const width = workarea.clientWidth;
+  const clamped = Math.max(360, Math.min(width - 12 - 360, pixels));
+  splitPreference = clamped / width;
+  updateSplit();
+}
+function saveSplit() {
+  try { localStorage.setItem(splitKey, String(splitPreference)); } catch {}
+}
+new ResizeObserver(updateSplit).observe(workarea);
+divider.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  divider.focus();
+  divider.setPointerCapture(event.pointerId);
+  const startX = event.clientX, startWidth = $('#live').getBoundingClientRect().width;
+  let changed = false;
+  const move = (e) => {
+    if (e.pointerId !== event.pointerId) return;
+    const previous = splitPreference;
+    setSplit(startWidth + e.clientX - startX);
+    changed ||= splitPreference !== previous;
+  };
+  const end = (e) => {
+    if (e.pointerId !== event.pointerId) return;
+    divider.removeEventListener('pointermove', move);
+    divider.removeEventListener('pointerup', end);
+    divider.removeEventListener('pointercancel', end);
+    divider.removeEventListener('lostpointercapture', end);
+    if (changed) saveSplit();
+  };
+  divider.addEventListener('pointermove', move);
+  divider.addEventListener('pointerup', end);
+  divider.addEventListener('pointercancel', end);
+  divider.addEventListener('lostpointercapture', end);
+});
+divider.addEventListener('keydown', (event) => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const width = workarea.clientWidth, current = $('#live').getBoundingClientRect().width;
+  let next;
+  if (event.key === 'ArrowLeft') next = current - width * .02;
+  else if (event.key === 'ArrowRight') next = current + width * .02;
+  else if (event.key === 'Home') next = 360;
+  else if (event.key === 'End') next = width - 12 - 360;
+  else return;
+  event.preventDefault();
+  setSplit(next);
+  saveSplit();
+});
+$('#resetSplit').onclick = () => {
+  splitPreference = .42;
+  try { localStorage.removeItem(splitKey); } catch {}
+  updateSplit();
+};
 function splitView() { return artifactOpen && wideLayout.matches; }
 function chatVisible() {
   return !$('#live').hidden && !(splitView() && workarea.classList.contains('focus-workspace'));
@@ -345,6 +422,7 @@ wideLayout.addEventListener('change', () => {
     window.scrollTo(0, workspacePosition);
   }
   updateFitLabel();
+  updateSplit();
 });
 $('#focusWorkspace').onclick = () => {
   if (chatVisible()) {
@@ -355,6 +433,7 @@ $('#focusWorkspace').onclick = () => {
   $('#focusWorkspace').setAttribute('aria-pressed', String(focused));
   $('#focusWorkspace').textContent = focused ? 'Show conversation' : 'Focus work';
   if (!focused) {
+    updateSplit();
     resizeDraft();
     chatScroll.scrollTop = views.get(active).position ?? chatPosition;
   }
@@ -654,6 +733,7 @@ function navigate() {
     $('#focusWorkspace').textContent = 'Focus work';
   }
   $('#live').hidden = !active || (artifactOpen && !wideLayout.matches);
+  updateSplit();
   showPage(active, section, revision, changed, panel, anchor);
   paintRoster();
   if (active && changed) {

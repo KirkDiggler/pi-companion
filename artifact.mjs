@@ -96,6 +96,18 @@ export async function save(id, base, text, summary, map = false) {
   await git(['update-ref', target, revision, base === 'new' ? '0'.repeat(40) : base]);
   return revision;
 }
+// Check only the Page tip after an asynchronous read; do not reread its contents.
+export async function currentRevision(id) {
+  const { dir, git } = store(id);
+  try {
+    await stat(join(dir, 'HEAD'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  }
+  const refs = await git(['for-each-ref', '--format=%(refname) %(objectname)', ref]);
+  return refs.split('\n').find(row => row.startsWith(ref + ' '))?.slice(ref.length + 1) || '';
+}
 export async function read(id, revision = '', map = false) {
   const target = map ? mapRef : ref;
   const { dir, git } = store(id);

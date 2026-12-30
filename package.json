@@ -35,6 +35,7 @@
     "dispatch.mjs",
     "artifact.mjs",
     "page-tools.mjs",
+    "page-access.mjs",
     "images.mjs",
     "document.mjs",
     "shape.mjs",
@@ -52,6 +53,7 @@
     "test": "node --test",
     "walk": "node transcript-walk.mjs && node walk.mjs",
     "walk:sections": "node section-walk.mjs",
+    "walk:toc": "node toc-walk.mjs",
     "walk:host": "node host-walk.mjs",
     "walk:travel": "node travel-walk.mjs && node travel-walk.mjs --mac",
     "walk:dispatch": "DISPATCH_WALK=1 xvfb-run -a dbus-run-session -- node walk.mjs"

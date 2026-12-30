@@ -9,6 +9,7 @@ import { startPhone } from './phone.mjs';
 import { lockHub } from './host.mjs';
 import { read, inherit } from './artifact.mjs';
 import { artifactTool } from './page-tools.mjs';
+import { pageAccess } from './page-access.mjs';
 import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
 import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
@@ -20,6 +21,7 @@ const host = process.argv[2],
   path = socketPath();
 const sessions = new Map(),
   connections = new Set();
+const pages = pageAccess(sessions);
 let phone,
   stopping = false;
 const board = new Board(openTerminal, () => announce(), Date.now, loadWorkspace());
@@ -264,7 +266,9 @@ const server = createServer((socket) => {
     }
     if (msg.artifact) {
       const { operation, args } = msg.artifact;
+      const foreign = ['list_sessions', 'set_session_pitch'].includes(operation) || (args && Object.hasOwn(args, 'source'));
       const job =
+        foreign ? pages.tool(entry.id, operation, args) :
         operation === 'share_image'
           ? shareImage(entry.session, args)
           : readySession(entry.id).then((session) => {

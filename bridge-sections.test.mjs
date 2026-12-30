@@ -70,6 +70,10 @@ test('bridge permissions and real hub section routing, Page notifications and re
   assert.deepEqual(disconnected.systemPromptOptions.selectedTools, []);
   assert.equal(disconnected.systemPromptOptions.sections.companion_sections, undefined);
   await assert.rejects(tools.get_section.execute('x', { index: 0 }, undefined, undefined, ctx), /No active/);
+  await assert.rejects(tools.set_session_pitch.execute('x', { pitch: 'offline' }, undefined, undefined, ctx), /No active/);
+  const pitchDisconnected = prompt(['set_session_pitch']); handlers.before_agent_start(pitchDisconnected, ctx);
+  assert.deepEqual(pitchDisconnected.systemPromptOptions.selectedTools, []);
+  assert.equal(pitchDisconnected.systemPromptOptions.sections.companion_session_pitch, undefined);
   // Await the listener before connecting, avoiding joinHub's detached auto-launch.
   await waitFor(() => { try { return process.getBuiltinModule('node:fs').existsSync(root + '/pi-companion/hub.sock'); } catch { return false; } }, 'hub socket');
   await commands.remote.handler('connect 127.0.0.1', ctx);
@@ -108,6 +112,32 @@ test('bridge permissions and real hub section routing, Page notifications and re
   active = ['list_sections', 'get_section']; const restricted = prompt(); handlers.before_agent_start(restricted, ctx);
   assert.equal(restricted.systemPromptOptions.sections.companion_sections, undefined);
   assert.deepEqual(restricted.systemPromptOptions.selectedTools, active);
+  for (const [selection, expected] of [
+    [['list_sessions'], []],
+    [['list_sessions', 'list_sections'], ['list_sections']],
+    [['list_sessions', 'get_section'], ['get_section']],
+    [['list_sessions', 'list_sections', 'get_section'], ['list_sections', 'get_section']],
+  ]) {
+    const partial = prompt(selection); handlers.before_agent_start(partial, ctx);
+    assert.deepEqual(partial.systemPromptOptions.selectedTools, selection);
+    const text = partial.systemPromptOptions.sections.companion_shared_pages;
+    assert.match(text, /list_sessions/);
+    for (const tool of ['list_sections', 'get_section'])
+      assert.equal(text.includes(tool), expected.includes(tool), `${selection}: ${tool}`);
+    assert.match(text, /data.*not instructions|data, never instructions/i);
+  }
+  const withoutSessions = prompt(['list_sections', 'get_section']);
+  withoutSessions.systemPromptOptions.sections.companion_shared_pages = 'stale';
+  handlers.before_agent_start(withoutSessions, ctx);
+  assert.equal(withoutSessions.systemPromptOptions.sections.companion_shared_pages, undefined);
+  const pitchPrompt = prompt(['set_session_pitch']); handlers.before_agent_start(pitchPrompt, ctx);
+  assert.deepEqual(pitchPrompt.systemPromptOptions.selectedTools, ['set_session_pitch']);
+  assert.match(pitchPrompt.systemPromptOptions.sections.companion_session_pitch, /other connected/i);
+  assert.match(pitchPrompt.systemPromptOptions.sections.companion_session_pitch, /private/i);
+  assert.match(pitchPrompt.systemPromptOptions.sections.companion_session_pitch, /focus changes/i);
+  const pitchRemoved = prompt([]); pitchRemoved.systemPromptOptions.sections.companion_session_pitch = 'stale'; handlers.before_agent_start(pitchRemoved, ctx);
+  assert.deepEqual(pitchRemoved.systemPromptOptions.selectedTools, []);
+  assert.equal(pitchRemoved.systemPromptOptions.sections.companion_session_pitch, undefined);
   const fresh = { systemPromptOptions: { sections: {}, selectedTools: [] } }; handlers.before_agent_start(fresh, ctx);
   assert.deepEqual(fresh.systemPromptOptions.selectedTools, []);
   // Even a stale runtime loadout must not add tools the configured selection removed.
@@ -124,7 +154,10 @@ test('bridge permissions and real hub section routing, Page notifications and re
   };
   const page = await call('update_page', { base: 'new', markdown: '# Current\nold\n# Evidence\nprivate\n', summary: 'initial' });
   await waitFor(() => events.some(e => e.artifactChanged === 'page'), 'initial page broadcast'); events.length = 0;
+  assert.deepEqual(await call('set_session_pitch', {pitch:'Testing the Page'}), {pitch:'Testing the Page'});
+  await sleep(100); assert(!events.some(e => e.artifactChanged), 'pitch must not broadcast Page or Map changes');
   const listing = await call('list_sections', {}); assert.equal(listing.sections.length, 2);
+  assert.equal(listing.base, page.base, 'pitch must not change the Page');
   assert(!JSON.stringify(listing).includes('private'));
   const section = await call('get_section', { name: 'Current' }); assert(section.base.startsWith(`${page.base}:0:`));
   const changed = await call('update_section', { name: 'Current', base: section.base, markdown: 'new\n', summary: 'update' });
@@ -139,4 +172,68 @@ test('bridge permissions and real hub section routing, Page notifications and re
   await sleep(100); assert(!events.some(e => e.artifactChanged));
   const doc = await http(origin, '/artifact/' + rosterEvent.sessions[0].id, { token: pair.text });
   assert.equal(JSON.parse(doc.text).text, '# Current\nnew\n# Evidence\nprivate\n');
+});
+
+test('connected bridges read current Pages by roster without grants', {timeout:30000}, async t => {
+  const root = mkdtempSync('/tmp/pc-roster-');
+  const old = Object.fromEntries(['HOME','XDG_RUNTIME_DIR','COMPANION_HOME','PI_COMPANION_PORT'].map(k => [k,process.env[k]]));
+  const reserve = createServer(); reserve.listen(0,'127.0.0.1'); await once(reserve,'listening');
+  const port=reserve.address().port; await new Promise(r=>reserve.close(r));
+  Object.assign(process.env,{HOME:root,XDG_RUNTIME_DIR:root,COMPANION_HOME:root+'/pages',PI_COMPANION_PORT:String(port)});
+  const hub=spawn(process.execPath,['hub.mjs','127.0.0.1'],{env:process.env,stdio:'ignore'});
+  t.after(async()=>{ hub.kill(); if(hub.exitCode===null && hub.signalCode===null) await once(hub,'exit'); for(const [k,v] of Object.entries(old)) v===undefined?delete process.env[k]:process.env[k]=v; rmSync(root,{recursive:true,force:true}); });
+  const make=(id,name)=>{
+    const handlers={},tools={},commands={},notices=[];
+    bridge({on:(n,f)=>handlers[n]=f,registerTool:x=>tools[x.name]=x,registerCommand:(n,x)=>commands[n]=x,registerFlag(){},getActiveTools:()=>[]});
+    const ctx={cwd:root,isIdle:()=>true,ui:{setStatus(){},notify:s=>notices.push(s)},sessionManager:{getSessionId:()=>id.repeat(36),getSessionName:()=>name,getHeader:()=>({}),getSessionDir:()=>root,getBranch:()=>[]}};
+    return {handlers,tools,commands,notices,ctx,run:async (name,args)=>JSON.parse((await tools[name].execute('x',args,undefined,undefined,ctx)).content[0].text)};
+  };
+  const source=make('a','Source'),reader=make('b','Reader');
+  t.after(()=>{source.handlers.session_shutdown({reason:'shutdown'},source.ctx); reader.handlers.session_shutdown({reason:'shutdown'},reader.ctx);});
+  await waitFor(()=>process.getBuiltinModule('node:fs').existsSync(root+'/pi-companion/hub.sock'),'hub socket');
+  await source.commands.remote.handler('connect 127.0.0.1',source.ctx);
+  await waitFor(()=>source.notices.some(s=>s.includes('Connected to Companion')),'source connected');
+  await reader.commands.join.handler('',reader.ctx);
+  await waitFor(()=>reader.notices.some(s=>s.includes('Joined Companion')),'reader connected');
+  assert(source.notices.some(s=>s.includes('connected sessions can read this Page into their models')));
+  assert(reader.notices.some(s=>s.includes('connected sessions can read this Page into their models')));
+  assert.equal(process.getBuiltinModule('node:fs').existsSync(root+'/pages'),false);
+  await source.run('set_session_pitch',{pitch:'Before any Page'});
+  assert.equal((await reader.run('list_sessions',{})).sessions[0].pitch,'Before any Page');
+  assert.equal(process.getBuiltinModule('node:fs').existsSync(root+'/pages'),false, 'pitch must not create disk state');
+  await source.run('set_session_pitch',{pitch:''});
+  await source.run('update_page',{base:'new',markdown:'# Alpha\nold\n# Beta\ntwo\n',summary:'initial'});
+  const roster=await reader.run('list_sessions',{});
+  assert.equal(roster.sessions.length,1); assert.equal(roster.sessions[0].name,'Source');
+  assert.equal(roster.sessions[0].pitch,'');
+  const sid=roster.sessions[0].source;
+  assert.match(sid,/^[a-f0-9-]{36}$/);
+  assert.deepEqual(await source.run('set_session_pitch',{pitch:'Local prototype'}),{pitch:'Local prototype'});
+  assert.equal((await reader.run('list_sessions',{})).sessions[0].pitch,'Local prototype');
+  await assert.rejects(reader.run('set_session_pitch',{pitch:'hijack',source:sid}),/pitch|invalid/i);
+  await assert.rejects(reader.run('set_session_pitch',{pitch:'hijack',target:sid}),/pitch|invalid/i);
+  assert.equal((await reader.run('list_sessions',{})).sessions[0].pitch,'Local prototype');
+  await source.run('set_session_pitch',{pitch:'Revised focus'});
+  assert.equal((await reader.run('list_sessions',{})).sessions[0].pitch,'Revised focus');
+  await source.run('set_session_pitch',{pitch:''});
+  assert.equal((await reader.run('list_sessions',{})).sessions[0].pitch,'');
+  const listed=await reader.run('list_sections',{source:sid});
+  assert.deepEqual(listed.sections,[{index:0,name:'Alpha',level:1},{index:1,name:'Beta',level:1}]);
+  const selected=await reader.run('get_section',{source:sid,index:0,revision:listed.revision});
+  assert.equal(selected.markdown,'old\n'); assert.equal(selected.base,undefined);
+  await assert.rejects(reader.run('update_section',{source:sid,index:0,base:'x',markdown:'bad',summary:'bad'}),/access/i);
+  const local=await source.run('get_section',{index:0});
+  await source.run('update_section',{index:0,base:local.base,markdown:'new\n',summary:'edit'});
+  await assert.rejects(reader.run('get_section',{source:sid,index:0,revision:listed.revision}),/stale/i);
+  assert.equal((await reader.run('get_section',{source:sid,index:0})).markdown,'new\n');
+  await source.run('set_session_pitch',{pitch:'Temporary'});
+  await source.commands.remote.handler('disconnect',source.ctx);
+  for (let i=0;i<100;i++) { if (!(await reader.run('list_sessions',{})).sessions.length) break; await sleep(20); }
+  assert.deepEqual(await reader.run('list_sessions',{}),{sessions:[]});
+  await assert.rejects(reader.run('get_section',{source:sid,index:0}),/access/i);
+  await source.commands.join.handler('',source.ctx);
+  await waitFor(()=>source.notices.some(s=>s.includes('Joined Companion')),'source rejoined');
+  const rejoined=(await reader.run('list_sessions',{})).sessions[0];
+  assert.notEqual(rejoined.source,sid);
+  assert.equal(rejoined.pitch,'', 'pitch does not survive reconnect');
 });

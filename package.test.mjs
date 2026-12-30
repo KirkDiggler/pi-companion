@@ -40,6 +40,7 @@ test('the distribution includes the dashboard and relay but no trial state, test
     'map.js',
     'artifact.mjs',
     'page-tools.mjs',
+    'page-access.mjs',
     'images.mjs',
     'shape.mjs',
     'map-chat.mjs',

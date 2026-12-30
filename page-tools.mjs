@@ -8,7 +8,7 @@ const markdownParser = new MarkdownIt();
 
 // Only top-level Markdown headings identify sections. Descendant headings belong to
 // their parent; blockquote/list/code headings are not top-level sections.
-function sections(text) {
+export function sections(text) {
   const offsets = [0];
   for (const match of text.matchAll(/\r\n|\r|\n/g)) offsets.push(match.index + match[0].length);
   const tokens = markdownParser.parse(text, {});
@@ -31,7 +31,7 @@ const metadata = ({ index, name, level }) => ({ index, name, level });
 // Bind a receipt to the session and selected heading as well as the page tip.
 const sectionBase = (session, revision, index) =>
   `${revision}:${index}:${createHash('sha256').update(`${session}:${revision}:${index}`).digest('hex').slice(0, 32)}`;
-function selectSection(headings, args) {
+export function selectSection(headings, args) {
   const byName = Object.hasOwn(args, 'name'), byIndex = Object.hasOwn(args, 'index');
   if (byName === byIndex || (byName && (typeof args.name !== 'string' || !args.name)) ||
       (byIndex && (!Number.isSafeInteger(args.index) || args.index < 0))) throw Error('Supply exactly one section selector: name or index');

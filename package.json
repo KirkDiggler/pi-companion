@@ -49,7 +49,7 @@
   ],
   "scripts": {
     "test": "node --test",
-    "walk": "node walk.mjs",
+    "walk": "node transcript-walk.mjs && node walk.mjs",
     "walk:host": "node host-walk.mjs",
     "walk:travel": "node travel-walk.mjs && node travel-walk.mjs --mac",
     "walk:dispatch": "DISPATCH_WALK=1 xvfb-run -a dbus-run-session -- node walk.mjs"

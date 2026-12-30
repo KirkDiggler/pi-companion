@@ -58,7 +58,7 @@ test('invalid configuration fails closed as a whole', () => {
     config([target, { path: '/a/', label: 'Valid' }]),
     config([target, { path: '/a', label: 'Valid', extra: true }]),
     config([target, null]),
-    JSON.stringify({ targets: Array.from({ length: 65 }, (_, i) => ({ path: `/x/${i}`, label: 'OK' })) }),
+    config([target, ...Array.from({ length: 64 }, (_, i) => ({ path: `/x/${i}`, label: 'OK' }))]),
     '{"targets":[],"targets":[{"path":"/work/project/README.md","label":"Public readme"}]}',
     '{"targets":[],"\\u0074argets":[{"path":"/work/project/README.md","label":"Public readme"}]}',
     '{"targets":[{"path":"/bad","path":"/work/project/README.md","label":"Public readme"}]}',

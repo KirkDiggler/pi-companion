@@ -119,12 +119,16 @@ test('consecutive draft rendering stays inside a chunk and preserves boundaries'
       { label: 'Editing a file', target: 'bad/private', status: 'finished' },
     ] },
     { heading: 'Running tests', items: [{label: 'Running a command', status: 'finished'}] },
+    { heading: '/private/secret', items: [{label: 'Writing a file', status: 'finished'}] },
   ] };
   await page.evaluate(([id, state]) => { fixture.reset(); fixture.send(id, [state]); }, [ids[0], { ...draft('safe'), activity: safeActivity }]);
   await page.waitForFunction(() => fixture.trace.length === 1);
   assert.deepEqual(await page.locator('#activityDetails .activity-action').allTextContents(), [
-    'Reading README.md', 'Read settings.txt', 'Could not read README.md', 'Updated the Page', 'Map update outcome unknown', 'Page update outcome unknown', 'Reading README.md · outcome unknown', 'Edited a file', 'Ran a command'
+    'Reading README.md', 'Read settings.txt', 'Could not read README.md', 'Updated the Page', 'Map update outcome unknown', 'Page update outcome unknown', 'Reading README.md · outcome unknown', 'Edited a file', 'Ran a command', 'Wrote a file'
   ]);
+  const rejectedGroup = page.locator('#activityDetails .activity-group').nth(2);
+  assert.equal(await rejectedGroup.locator('.activity-group-head').innerText(), 'Activity');
+  assert.equal(await rejectedGroup.locator('.activity-action').innerText(), 'Wrote a file');
   const panel = await page.locator('#workActivity').innerText();
   assert.equal(panel.split('Reviewing documentation').length - 1, 1);
   assert.match(panel, /Running tests/);

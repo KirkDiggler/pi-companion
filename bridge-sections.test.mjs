@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { request } from 'node:https';
 import { spawn } from 'node:child_process';
@@ -55,7 +55,12 @@ test('bridge permissions and real hub section routing, Page notifications and re
   });
   const handlers = {}, tools = {}, commands = {}, notices = [];
   let active = [];
+  mkdirSync(root+'/.config/pi-companion',{recursive:true});
+  writeFileSync(root+'/.config/pi-companion/displays.json',JSON.stringify({checks:{title:'Checks',metrics:[{key:'passed',label:'passed'}]}}));
+  const listeners = new Map();
+  listeners.set('companion:status:v1:request',()=>pi.events.emit('companion:status:v1:snapshot',{source:'checks',passed:7,log:'private-log'}));
   const pi = {
+    events: { on(name,fn){listeners.set(name,fn);return ()=>listeners.delete(name)}, emit(name,value){listeners.get(name)?.(value)} },
     on: (name, fn) => { handlers[name] = fn; },
     registerTool: tool => { tools[tool.name] = tool; },
     registerCommand: (name, command) => { commands[name] = command; },
@@ -85,6 +90,18 @@ test('bridge permissions and real hub section routing, Page notifications and re
   const stream = await http(origin, '/events/' + rosterEvent.sessions[0].id, { token: pair.text }); const events = lines(stream);
   t.after(() => { roster.destroy(); stream.destroy(); handlers.session_shutdown({ reason: 'shutdown' }, ctx); });
   await waitFor(() => events.length, 'session stream');
+  const late = await waitFor(()=>events.find(e=>e.activity?.displays?.[0]?.title==='Checks'),'snapshot received on late subscription');
+  assert.equal(late.activity.displays[0].metrics[0].value,7);
+  assert(!JSON.stringify(late).includes('private-log'));
+  const sessionId = ctx.sessionManager.getSessionId();
+  pi.events.emit('subagent:async-started',{id:'foreign',sessionId:'other',agent:'worker'});
+  pi.events.emit('subagent:async-started',{id:'private-run',sessionId,agent:'scout',task:'private-prompt'});
+  const seen = await waitFor(()=>events.find(e=>e.activity?.displays?.[0]?.title==='Observed jobs'),'observed job on authenticated stream');
+  assert.equal(seen.activity.displays[0].rows.length,1);
+  assert.equal(seen.activity.displays[0].rows[0].name,'Scout');
+  assert.doesNotMatch(JSON.stringify(seen),/private-run|foreign|private-prompt/);
+  pi.events.emit('subagent:async-complete',{runId:'private-run',sessionId,success:true});
+  await waitFor(()=>events.some(e=>e.activity?.displays?.[0]?.rows?.[0]?.done),'job end');
   const connected = prompt(); handlers.before_agent_start(connected, ctx);
   assert.deepEqual(connected.systemPromptOptions.selectedTools, names);
   assert.match(connected.systemPromptOptions.sections.companion_sections, /get_section/);
@@ -172,6 +189,8 @@ test('bridge permissions and real hub section routing, Page notifications and re
   await sleep(100); assert(!events.some(e => e.artifactChanged));
   const doc = await http(origin, '/artifact/' + rosterEvent.sessions[0].id, { token: pair.text });
   assert.equal(JSON.parse(doc.text).text, '# Current\nnew\n# Evidence\nprivate\n');
+  await commands.remote.handler('disconnect',ctx);
+  assert(!listeners.has('subagent:async-started') && !listeners.has('companion:status:v1:snapshot'));
 });
 
 test('connected bridges read current Pages by roster without grants', {timeout:30000}, async t => {

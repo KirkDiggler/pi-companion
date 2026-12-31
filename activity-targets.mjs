@@ -41,7 +41,7 @@ function hasDuplicateKeys(text) {
   return false;
 }
 
-function readConfig(file) {
+export function readConfig(file) {
   let fd;
   try {
     // Non-blocking open avoids hanging on a FIFO; only regular files are read.

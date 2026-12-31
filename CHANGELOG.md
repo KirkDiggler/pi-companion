@@ -4,6 +4,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Compare read-only Page snapshots with **Peek…** without changing the conversation. Resize, fold or focus a reference while working on a draft.
+
 - Switch sessions from a compact or collapsible desktop sidebar with status, draft markers and per-session reading positions.
 
 - **Sharing change:** Sessions connected to the same hub can read each other’s current Page sections, including through different model providers. `list_sessions` lists other connected sessions and their optional one-line pitches. Use `set_session_pitch` to describe your own session. Disconnecting ends new reads, not access to previously returned text.

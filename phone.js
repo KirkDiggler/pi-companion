@@ -271,6 +271,80 @@ function controls() {
             ? 'Working'
             : 'Ready';
 }
+const railRows = $('#railRows');
+let railOpen = true, railCompact = false;
+try {
+  railOpen = localStorage.getItem('companion.railOpen') !== 'false';
+  railCompact = localStorage.getItem('companion.railCompact') === 'true';
+} catch {}
+function updateRail() {
+  const available = connected && !!sessionStorage.getItem('access');
+  $('#toggleRail').hidden = !available;
+  $('#sessionRail').hidden = !available || !railOpen;
+  document.body.classList.toggle('rail-open', available && railOpen && !railCompact);
+  document.body.classList.toggle('rail-compact', available && railOpen && railCompact);
+  $('#toggleRail').setAttribute('aria-expanded', String(available && railOpen));
+  $('#toggleRail').textContent = railOpen ? 'Hide sessions' : 'Show sessions';
+  $('#compactRail').setAttribute('aria-pressed', String(railCompact));
+  $('#compactRail').textContent = railCompact ? 'Comfortable' : 'Compact';
+}
+// Capture before the rail changes the available width, not after reflow.
+function changeRailLayout(change) {
+  const split = splitView(), visible = chatVisible();
+  const follow = visible && chatAtBottom();
+  const chatAnchor = split && visible && !follow ? captureReadingAnchor(chatScroll) : null;
+  const workAnchor = split ? captureReadingAnchor($('#workspace')) : null;
+  change();
+  updateRail();
+  if (split) {
+    updateSplit();
+    if (follow) chatBottom();
+    else if (chatAnchor) restoreReadingAnchor(chatScroll, chatAnchor);
+    if (workAnchor) restoreReadingAnchor($('#workspace'), workAnchor);
+  }
+}
+$('#toggleRail').onclick = () => {
+  changeRailLayout(() => { railOpen = !railOpen; });
+  try { localStorage.setItem('companion.railOpen', String(railOpen)); } catch {}
+};
+$('#compactRail').onclick = () => {
+  changeRailLayout(() => { railCompact = !railCompact; });
+  try { localStorage.setItem('companion.railCompact', String(railCompact)); } catch {}
+};
+function paintRail() {
+  const present = new Set(roster.map(s => s.id));
+  for (const row of [...railRows.children]) if (!present.has(row.dataset.id)) row.remove();
+  for (const s of roster) {
+    let row = [...railRows.children].find(item => item.dataset.id === s.id);
+    if (!row) {
+      row = document.createElement('button');
+      row.type = 'button';
+      row.dataset.id = s.id;
+      const dot = document.createElement('i'), label = document.createElement('span');
+      label.className = 'rail-label';
+      label.append(document.createElement('strong'), document.createElement('small'));
+      row.append(dot, label);
+      row.onclick = () => {
+        if (active === s.id) return;
+        location.hash = views.get(s.id)?.route || s.id;
+      };
+      railRows.append(row);
+    }
+    row.className = s.waiting ? 'waiting' : s.running ? 'working' : 'ready';
+    row.disabled = !connected;
+    if (s.id === active) row.setAttribute('aria-current', 'page');
+    else row.removeAttribute('aria-current');
+    const name = row.querySelector('strong');
+    name.textContent = s.name;
+    if (roster.filter(other => other.name === s.name).length > 1) {
+      const suffix = document.createElement('em'); suffix.textContent = s.id.slice(0, 6); name.append(suffix);
+    }
+    const status = s.waiting ? 'Waiting at terminal' : s.running ? 'Working' : 'Ready';
+    row.querySelector('small').textContent = status + (views.get(s.id)?.text || views.get(s.id)?.photo ? ' · Draft' : '');
+    row.title = s.name + ' · ' + row.querySelector('small').textContent;
+  }
+  updateRail();
+}
 function paintRoster() {
   const count = roster.filter((s) => s.waiting).length;
   $('#counts').textContent = `${roster.length} connected · ${count} waiting at terminal`;
@@ -303,6 +377,7 @@ function paintRoster() {
       return card;
     }),
   );
+  paintRail();
   const item = selected();
   $('#title').textContent = item?.name || 'Pi Companion';
   $('#title').title = item?.name || '';
@@ -683,6 +758,7 @@ function transcript(data, skipDraft = false) {
   }
 }
 function unpair() {
+  connected = false;
   clearImages();
   sessionStorage.removeItem('access');
   location.replace('/');
@@ -768,6 +844,7 @@ async function stream(id, signal) {
     }
   }
 }
+let currentRoute = '', restoreWorkspace;
 function navigate() {
   if (!connected) return;
   const [, id = '', section, revision, panel, anchor] =
@@ -780,6 +857,14 @@ function navigate() {
     $('#notice').textContent = 'Session disconnected. Choose another session.';
   } else if (next) $('#notice').textContent = '';
   const changed = active !== next;
+  restoreWorkspace?.disconnect();
+  restoreWorkspace = undefined;
+  if (changed && active && views.has(active)) {
+    const previous = views.get(active);
+    previous.route = currentRoute;
+    if (artifactOpen) previous.workspacePosition = splitView() ? $('#workspace').scrollTop : scrollY;
+  }
+  currentRoute = next ? location.hash.slice(1) : '';
   if (active && chatVisible()) views.get(active).position = chatTop();
   if (changed) {
     if (active && views.has(active)) views.get(active).main = $('main');
@@ -826,7 +911,19 @@ function navigate() {
     scrollChat(views.get(active).position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
   }
   if (artifactOpen) {
-    workspacePosition = 0;
+    workspacePosition = changed ? (views.get(active)?.workspacePosition || 0) : 0;
+    if (changed && workspacePosition) {
+      const target = active, position = workspacePosition;
+      restoreWorkspace = new MutationObserver(() => {
+        if (active !== target) return;
+        restoreWorkspace.disconnect();
+        restoreWorkspace = undefined;
+        if (splitView()) $('#workspace').scrollTop = position;
+        else window.scrollTo(0, position);
+        workspacePosition = position;
+      });
+      restoreWorkspace.observe($(section === 'map' ? '#shapeMap' : '#document'), {childList:true, subtree:section === 'map'});
+    }
     $('#workspace').scrollTop = 0;
     if (!splitView()) window.scrollTo(0, 0);
   } else if (!active) window.scrollTo(0, 0);
@@ -839,7 +936,11 @@ function resizeDraft() {
   input.style.height = input.scrollHeight + 3 + 'px';
 }
 $('textarea').oninput = () => {
-  if (active) views.get(active).text = $('textarea').value;
+  if (active) {
+    const view = views.get(active), hadText = !!view.text;
+    view.text = $('textarea').value;
+    if (hadText !== !!view.text) paintRail();
+  }
   resizeDraft();
 };
 let previewURL;
@@ -873,6 +974,7 @@ function attach(file) {
   }
   $('#result').textContent = view.result;
   showAttachment();
+  paintRail();
 }
 for (const input of document.querySelectorAll('#composer input[type=file]')) {
   let target;
@@ -932,6 +1034,7 @@ $('#composer').onsubmit = async (e) => {
     view.result = 'Delivery uncertain. Check Pi before retrying.';
   } finally {
     view.sending = false;
+    paintRail();
     if (id === active) {
       if (photo) showAttachment();
       $('#result').textContent = view.result;

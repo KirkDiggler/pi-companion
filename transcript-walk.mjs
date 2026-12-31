@@ -25,7 +25,7 @@ try {
       if (path === '/events' || path.startsWith('/events/')) {
         const id = path.split('/')[2];
         return new Response(new ReadableStream({ start(c) {
-          if (!id) c.enqueue(new TextEncoder().encode(JSON.stringify({ sessions: ids.map((id, i) => ({ id, name: 'Synthetic ' + i, running: false, waiting: false })), version: 'test', work: [] }) + '\n'));
+          if (!id) { streams.root = c; c.enqueue(new TextEncoder().encode(JSON.stringify({ sessions: ids.map((id, i) => ({ id, name: 'Synthetic ' + i, running: false, waiting: false })), version: 'test', work: [] }) + '\n')); }
           else { streams[id] = c; c.enqueue(new TextEncoder().encode(JSON.stringify({ history: window.synthetic.histories[id] || [], waiting: false }) + '\n')); }
         }}), { status: 200, headers: { 'X-Companion-Device': 'synthetic' } });
       }
@@ -807,6 +807,78 @@ try {
   assert.match(await mobileReader.locator('#commentTarget').textContent(), /ccccccc.*Earlier revision/);
   await mobileReader.close();
   console.log('PASS selected Page quote survives a remote revision and remains pinned across session navigation and mobile layout');
+  // Desktop roster stays put across status updates and preserves each session's place.
+  const rail = await context.newPage();
+  await rail.setViewportSize({width:1280,height:700});
+  await rail.goto('http://probe.invalid/');
+  await rail.evaluate(ids => {
+    const original = window.fetch;
+    window.fetch = (url, options) => String(url).startsWith('/artifact/')
+      ? Promise.resolve(Response.json({revision:null,current:null,revisions:[],text:'# Long page\n\n' + Array.from({length:100}, (_, i) => 'Paragraph '+i+' content').join('\n\n')}))
+      : String(url).startsWith('/map/') ? Promise.resolve(Response.json({revision:null,current:null,revisions:[],panels:[]})) : original(url, options);
+    synthetic.histories[ids[0]] = Array.from({length:100}, (_, i) => ({role:'user', text:'Message '+i}));
+    location.hash = ids[0] + '/page';
+  }, ids);
+  await rail.waitForFunction(() => document.querySelector('#workspace').scrollHeight > document.querySelector('#workspace').clientHeight);
+  await rail.locator('#sessionRail [data-id]').first().waitFor();
+  await rail.fill('#composer textarea', 'Local draft');
+  await rail.waitForFunction(id => document.querySelector('#sessionRail [data-id="'+id+'"]').textContent.includes('Draft'), ids[0]);
+  await rail.evaluate(() => { window.draftLabel = document.querySelector('#railRows small').firstChild; });
+  await rail.fill('#composer textarea', 'Local draft continued');
+  assert(await rail.evaluate(() => draftLabel.isConnected), 'continuing a draft leaves unchanged roster labels alone');
+  await rail.fill('#composer textarea', 'Local draft');
+  await rail.evaluate(() => { document.querySelector('#workspace').scrollTop = 600; document.querySelector('#chatScroll').scrollTop = 200; });
+  await rail.evaluate(ids => { window.firstRailRow = document.querySelector('#sessionRail [data-id="'+ids[0]+'"]'); roster[1].waiting = true; paintRoster(); }, ids);
+  assert.equal(await rail.evaluate(() => firstRailRow === document.querySelector('#sessionRail [data-id]')), true, 'roster status changes do not replace or reorder rows');
+  await rail.locator('#sessionRail [data-id="'+ids[1]+'"]').click();
+  await rail.waitForFunction(id => active === id, ids[1]);
+  await rail.locator('#sessionRail [data-id="'+ids[0]+'"]').click();
+  await rail.waitForFunction(id => active === id && location.hash === '#'+id+'/page' && document.querySelector('#workspace').scrollTop >= 590, ids[0]);
+  assert.equal(await rail.inputValue('#composer textarea'), 'Local draft');
+  assert(Math.abs(await rail.locator('#chatScroll').evaluate(el => el.scrollTop) - 200) < 5, 'chat position restored');
+  await rail.evaluate(() => { window.railWorkAnchor = captureReadingAnchor(workspace); });
+  assert(await rail.evaluate(() => !!railWorkAnchor), 'visible Page anchor captured');
+  await rail.locator('#compactRail').click();
+  assert(Math.abs(await rail.evaluate(() => railWorkAnchor.range.getBoundingClientRect().top - railWorkAnchor.top)) < 3, 'compact reflow preserves Page reading anchor');
+  await rail.locator('#compactRail').click();
+  assert(Math.abs(await rail.evaluate(() => railWorkAnchor.range.getBoundingClientRect().top - railWorkAnchor.top)) < 3, 'expanded reflow preserves Page reading anchor');
+  await rail.locator('#openMap').click();
+  await rail.waitForFunction(id => location.hash === '#'+id+'/map', ids[0]);
+  await rail.locator('#sessionRail [data-id="'+ids[1]+'"]').click();
+  await rail.waitForFunction(id => active === id, ids[1]);
+  await rail.locator('#sessionRail [data-id="'+ids[0]+'"]').click();
+  await rail.waitForFunction(id => active === id && location.hash === '#'+id+'/map', ids[0]);
+  await rail.setViewportSize({width:1100,height:700});
+  assert.equal(await rail.locator('#sessionRail').isVisible(), true, 'rail at desktop boundary');
+  assert(await rail.locator('#workspace').evaluate(el => el.getBoundingClientRect().width) >= 360, 'split pane retains minimum width');
+  await rail.locator('#compactRail').click();
+  assert.equal(await rail.locator('#compactRail').getAttribute('aria-pressed'), 'true');
+  assert.equal(Math.round(await rail.locator('#sessionRail').evaluate(el => el.getBoundingClientRect().width)), 166);
+  await rail.locator('#openPage').click();
+  await rail.waitForFunction(() => !document.querySelector('#document').hidden && document.querySelector('#document').textContent.includes('Long page'));
+  const dividerBefore = await rail.locator('#live').evaluate(el => el.getBoundingClientRect().width);
+  await rail.locator('#splitDivider').focus();
+  await rail.keyboard.press('ArrowRight');
+  assert(await rail.locator('#live').evaluate(el => el.getBoundingClientRect().width) > dividerBefore, 'divider works with compact rail');
+  await rail.evaluate(ids => {
+    synthetic.emit('root', {sessions:[{id:ids[1],name:'Other',running:true,waiting:false}],version:'test',work:[]});
+  }, ids);
+  await rail.waitForFunction(id => !document.querySelector('#sessionRail [data-id="'+id+'"]'), ids[0]);
+  await rail.evaluate(() => synthetic.close('root'));
+  await rail.waitForFunction(() => !connected);
+  assert.equal(await rail.locator('#sessionRail').isHidden(), true, 'disconnection hides stale roster');
+  // Restore connectivity for the collapse persistence check.
+  await rail.evaluate(ids => { connected = true; roster = ids.map((id, i) => ({id,name:'Synthetic '+i})); paintRoster(); }, ids);
+  await rail.locator('#toggleRail').click();
+  assert.equal(await rail.locator('#toggleRail').getAttribute('aria-expanded'), 'false');
+  await rail.reload();
+  assert.equal(await rail.locator('#toggleRail').getAttribute('aria-expanded'), 'false', 'collapsed state persisted');
+  await rail.locator('#toggleRail').click();
+  assert.equal(await rail.locator('#compactRail').getAttribute('aria-pressed'), 'true', 'compact state persisted');
+  await rail.setViewportSize({width:1099,height:700});
+  assert.equal(await rail.locator('#sessionRail').isVisible(), false, 'narrow layout has no desktop rail');
+  await rail.close();
+  console.log('PASS persistent desktop rail, stable rows and session round trip');
   assert.deepEqual(errors, [], 'all synthetic browser pages completed without uncaught errors');
   await context.close();
 } finally { await browser.close(); }

@@ -4,6 +4,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Switch sessions from a compact or collapsible desktop sidebar with status, draft markers and per-session reading positions.
+
 - **Sharing change:** Sessions connected to the same hub can read each other’s current Page sections, including through different model providers. `list_sessions` lists other connected sessions and their optional one-line pitches. Use `set_session_pitch` to describe your own session. Disconnecting ends new reads, not access to previously returned text.
 
 - List, read and replace individual Page sections by heading name or index. A stale edit requires a fresh section read. Companion now uses the incoming turn’s tool selection rather than restoring tools from the previous runtime loadout.

@@ -158,65 +158,355 @@ function activityRow(item) {
 const publicStatuses = new Set(['in progress', 'finished', 'failed', 'not completed']);
 const publicReceipts = new Set(['updated', 'unchanged', 'failed', 'unknown']);
 let workRunning;
+function displayLines(snapshot) {
+  if (!Array.isArray(snapshot)) return [];
+  const caption = (s) => typeof s === 'string' && /^[A-Za-z][A-Za-z0-9 -]{0,25}$/.test(s);
+  return snapshot
+    .slice(0, 9) // Eight configured sources plus the built-in event observer.
+    .filter((row) => caption(row?.title))
+    .map(({ title, state, metrics, rows }) => {
+      if (
+        state !== 'live' ||
+        !Array.isArray(metrics) ||
+        !metrics.length ||
+        metrics.length > 6 ||
+        !metrics.every(
+          (m) => caption(m?.label) && Number.isSafeInteger(m.value) && m.value >= 0 && m.value <= 999999,
+        )
+      )
+        return {
+          title,
+          summary: `${title}: ${state === 'stale' ? 'no recent signal' : 'unavailable'}`,
+          metrics: [],
+          tone: 'warn',
+        };
+      const publicCounts = metrics.filter((m) => !m.detail);
+      const tone =
+        ['warn', 'busy', 'ok'].find((t) => metrics.some((m) => m.tone === t && m.value)) || 'plain';
+      const records = Array.isArray(rows)
+        ? rows
+            .slice(0, 24)
+            .filter(
+              (r) =>
+                caption(r?.name) &&
+                caption(r.state) &&
+                Number.isSafeInteger(r.slot) &&
+                Array.isArray(r.fields) &&
+                r.fields.length <= 6 &&
+                r.fields.every((f) => typeof f === 'string' && /^[A-Za-z0-9, -]{1,48}$/.test(f)),
+            )
+        : [];
+      return {
+        title,
+        metrics,
+        records,
+        tone,
+        summary: `${title}: ` + publicCounts.map((m) => `${m.value} ${m.label}`).join(' · '),
+      };
+    });
+}
+const briefTip = $('#briefTip');
+let tipOwner,
+  tipPinned = false;
+function dismissBrief() {
+  if (tipOwner && briefTip.hidePopover) briefTip.hidePopover();
+  briefTip.textContent = '';
+  tipOwner = undefined;
+  tipPinned = false;
+}
+function briefTrigger(row) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'brief-trigger';
+  button.textContent = 'ⓘ';
+  button.setAttribute('aria-label', `More information about ${row.name}`);
+  button.setAttribute('aria-describedby', 'briefTip');
+  if (!briefTip.showPopover) {
+    button.title = row.info;
+    return button;
+  }
+  const show = () => {
+    if (tipOwner !== button) dismissBrief();
+    tipOwner = button;
+    briefTip.textContent = row.info;
+    if (!briefTip.matches(':popover-open')) briefTip.showPopover();
+    const r = button.getBoundingClientRect();
+    briefTip.style.left = Math.max(8, Math.min(r.left, innerWidth - briefTip.offsetWidth - 8)) + 'px';
+    briefTip.style.top =
+      (r.top > briefTip.offsetHeight + 14 ? r.top - briefTip.offsetHeight - 6 : r.bottom + 6) + 'px';
+  };
+  button.onmouseenter = button.onfocus = show;
+  button.onmouseleave = () => {
+    if (tipOwner === button && !tipPinned && button !== document.activeElement) dismissBrief();
+  };
+  button.onblur = () => {
+    if (tipOwner === button) dismissBrief();
+  };
+  button.onclick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (tipPinned && tipOwner === button) dismissBrief();
+    else {
+      show();
+      tipPinned = true;
+    }
+  };
+  return button;
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && tipOwner) {
+    e.preventDefault();
+    dismissBrief();
+  }
+});
+document.addEventListener('pointerdown', (e) => {
+  if (tipOwner && e.target !== tipOwner && !briefTip.contains(e.target)) dismissBrief();
+});
+$('#activityDetails').addEventListener('scroll', dismissBrief);
+window.addEventListener('resize', dismissBrief);
 function paintActivity() {
   const box = $('#workActivity');
   const online = connected && loaded;
-  const groups = Array.isArray(workActivity?.groups) ? workActivity.groups.slice(0, 8).flatMap((group) => {
-    if (!group || !Array.isArray(group.items)) return [];
-    const items = group.items.slice(0, 20).filter((item) => item && publicActions.has(item.label) && publicStatuses.has(item.status)).map((item) => ({ label: item.label, status: item.status, receipt: publicReceipts.has(item.receipt) ? item.receipt : 'unknown', target: safeTarget(item.target) ? item.target : undefined }));
-    return items.length ? [{ heading: publicHeadings.has(group.heading) ? group.heading : 'Activity', items }] : [];
-  }) : [];
+  const groups = Array.isArray(workActivity?.groups)
+    ? workActivity.groups.slice(0, 8).flatMap((group) => {
+        if (!group || !Array.isArray(group.items)) return [];
+        const items = group.items
+          .slice(0, 20)
+          .filter((item) => item && publicActions.has(item.label) && publicStatuses.has(item.status))
+          .map((item) => ({
+            label: item.label,
+            status: item.status,
+            receipt: publicReceipts.has(item.receipt) ? item.receipt : 'unknown',
+            target: safeTarget(item.target) ? item.target : undefined,
+          }));
+        return items.length
+          ? [{ heading: publicHeadings.has(group.heading) ? group.heading : 'Activity', items }]
+          : [];
+      })
+    : [];
   const latest = resultLabels.has(workActivity?.latest) ? workActivity.latest : '';
-  const recent = Array.isArray(workActivity?.recent) ? workActivity.recent.filter((label) => recentLabels.has(label)).slice(0, 20) : [];
-  const activeWork = Array.isArray(workActivity?.active) ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label)) : [];
+  const recent = Array.isArray(workActivity?.recent)
+    ? workActivity.recent.filter((label) => recentLabels.has(label)).slice(0, 20)
+    : [];
+  const activeWork = Array.isArray(workActivity?.active)
+    ? workActivity.active.filter((label) => typeof label === 'string' && activityLabel.test(label))
+    : [];
   const running = typeof workRunning === 'boolean' ? workRunning : !!selected()?.running;
   const focus = typeof workActivity?.focus === 'boolean' ? workActivity.focus : groups.length > 0;
   const warning = latest.endsWith(' update outcome unknown') ? latest : '';
   let summary = '';
   if (!online && active && workActivity) summary = 'Connection lost · activity unavailable';
   else if (online && running && groups.length && focus) summary = groups[0].heading;
-  else if (online && running && activeWork.length) summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
+  else if (online && running && activeWork.length)
+    summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
   else if (online && running) summary = 'Pi is working';
-  else if (online && typeof workActivity?.focus !== 'boolean' && activeWork.length) summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
+  else if (online && typeof workActivity?.focus !== 'boolean' && activeWork.length)
+    summary = `${activeWork.length} ${activeWork.length === 1 ? 'activity' : 'activities'} in progress`;
   else if (online && latest) summary = 'Latest observed · ' + latest;
   else if (online && groups.length) summary = 'Recent activity';
   else if (online && recent.length) summary = 'Latest observed · ' + recent[0];
   if (online && running && warning) summary += ' · ' + warning;
+  const displays = displayLines(online ? workActivity?.displays : null);
+  const parts = displays.length ? [...displays.map((d) => d.summary), summary].filter(Boolean) : [summary];
+  const liveRow = displays
+    .flatMap((d) => d.records ?? [])
+    .find((row) => typeof row.current === 'string' && row.current);
+  const liveAction = groups
+    .flatMap((g) => [...g.items].reverse())
+    .find((item) => item.status === 'in progress');
+  const currentText =
+    online && running && liveAction
+      ? `Lead · ${activityRow(liveAction)}`
+      : liveRow
+        ? `${liveRow.name} · ${liveRow.current}`
+        : '';
+  const currentLine = $('#currentLine');
+  currentLine.hidden = !currentText;
+  if (currentLine.lastElementChild.textContent !== currentText)
+    currentLine.lastElementChild.textContent = currentText;
+  summary = parts.join(' ');
   const summaryNode = $('#activitySummary');
-  if (summaryNode.textContent !== summary) { summaryNode.textContent = summary; $('#activityAnnouncement').textContent = summary; }
+  box.classList.toggle('composed', !!displays.length);
+  const presentation = JSON.stringify([summary, displays.map((d) => d.tone)]);
+  if (summaryNode.dataset.presentation !== presentation) {
+    summaryNode.dataset.presentation = presentation;
+    summaryNode.replaceChildren(
+      ...parts.flatMap((text, index) => {
+        const line = document.createElement('span');
+        if (displays[index]) line.className = 'signal ' + displays[index].tone;
+        line.textContent = text;
+        return index ? [' ', line] : [line];
+      }),
+    );
+    $('#activityAnnouncement').textContent = summary;
+  }
   box.hidden = !summary;
   const details = $('#activityDetails');
-  const signature = JSON.stringify([online, running, focus, groups, latest, recent, activeWork]);
+  const signature = JSON.stringify([online, running, focus, groups, latest, recent, activeWork, displays]);
   if (details.dataset.signature === signature) return;
   details.dataset.signature = signature;
-  const nodes = [];
-  if (!online) { const p = document.createElement('p'); p.textContent = 'Last known activity; status may be out of date.'; nodes.push(p); }
-  for (const [index, group] of groups.entries()) {
-    const section = document.createElement('div'); section.className = 'activity-group';
-    if (index !== 0 || !online || !running || !focus) {
-      const title = document.createElement('div'); title.className = 'activity-group-head'; title.textContent = (index === 0 && online && (!running || !focus) ? 'Previous · ' : '') + group.heading; section.append(title);
-    } else if (groups.length > 1) {
-      const focus = document.createElement('div'); focus.className = 'activity-focus'; focus.textContent = 'Newest focus'; section.append(focus);
+  const oldTop = details.scrollTop;
+  const folded = new Set(
+    [...details.querySelectorAll('.status-group:not([open])')].map((el) => el.dataset.key),
+  );
+  const tipKey = tipOwner?.closest('details')?.dataset.key;
+  const pinned = tipPinned;
+  dismissBrief();
+  const opened = new Set([...details.querySelectorAll('details[open]')].map((el) => el.dataset.key));
+  const focused = details.contains(document.activeElement)
+    ? document.activeElement.closest('details')?.dataset.key
+    : null;
+  const nodes = displays.map(({ title, metrics, records = [], summary, tone }) => {
+    const line = document.createElement(records.length ? 'summary' : 'div');
+    line.className = 'signal-row';
+    const name = document.createElement('strong');
+    name.className = 'signal ' + tone;
+    name.textContent = metrics.length ? title : summary;
+    line.append(name);
+    for (const metric of metrics) {
+      const item = document.createElement('span');
+      item.textContent = `${metric.value} ${metric.label}`;
+      if (metric.value && ['warn', 'ok', 'busy'].includes(metric.tone)) item.className = metric.tone;
+      line.append(item);
     }
-    const actions = document.createElement('div'); actions.className = 'activity-actions';
-    for (const item of group.items) { const row = document.createElement('div'); row.className = 'activity-action' + (item.status === 'failed' ? ' failed' : ''); row.textContent = activityRow(item); actions.append(row); }
-    section.append(actions); nodes.push(section);
+    if (!records.length) return line;
+    const block = document.createElement('details');
+    block.className = 'status-group';
+    block.dataset.key = `group:${title}`;
+    block.open = !folded.has(block.dataset.key);
+    block.append(line);
+    const history = document.createElement('details');
+    history.className = 'status-history';
+    history.dataset.key = title;
+    const finished = records.filter((r) => r.done);
+    const caption = document.createElement('summary');
+    caption.textContent = `Ended (${finished.length})`;
+    history.append(caption);
+    history.open = opened.has(title);
+    for (const row of records) {
+      const entry = document.createElement('details');
+      entry.className = 'status-record';
+      entry.dataset.key = `${title}:${row.slot}`;
+      entry.open = opened.has(entry.dataset.key);
+      const head = document.createElement('summary');
+      const name = document.createElement('strong');
+      name.textContent = row.name;
+      const badge = document.createElement('small');
+      badge.textContent = row.state;
+      if (row.warning) badge.className = 'warning';
+      head.append(badge, name);
+      if (row.purpose) {
+        const purpose = document.createElement('span');
+        purpose.className = 'row-purpose';
+        purpose.textContent = row.purpose;
+        head.append(' · ', purpose);
+      } else if (row.fields.length) head.append(' · ' + row.fields[0]);
+      if (row.activity) {
+        const label = document.createElement('span');
+        label.className = 'row-action';
+        label.textContent = row.activity;
+        head.append(' · ', label);
+      }
+      const note = document.createElement('div');
+      note.textContent = row.fields.slice(1).join(' · ') || row.state;
+      if (row.purpose) note.textContent = row.fields.join(' · ');
+      entry.append(head, note);
+      if (typeof row.info === 'string' && row.info) head.append(briefTrigger(row));
+      (row.done ? history : block).append(entry);
+    }
+    if (finished.length) block.append(history);
+    return block;
+  });
+  if (!online) {
+    const p = document.createElement('p');
+    p.textContent = 'Last known activity; status may be out of date.';
+    nodes.push(p);
   }
-  if (online && !groups.length && activeWork.length) { const p = document.createElement('p'); p.textContent = 'Working · ' + activeWork.slice(0, 20).join(' · '); nodes.push(p); }
-  const represented = new Set(groups.flatMap(group => group.items.flatMap(item => {
-    if (item.label !== 'Page update' && item.label !== 'Map update') return [];
-    if (item.status === 'in progress') return [];
-    const subject = item.label === 'Page update' ? 'Page' : 'Map';
-    return [item.receipt === 'updated' ? `${subject} updated` : item.receipt === 'unchanged' ? `${subject} unchanged` : item.receipt === 'failed' ? `${subject} update failed` : `${subject} update outcome unknown`];
-  })));
-  if (latest && !represented.has(latest)) { const p = document.createElement('p'); p.textContent = (online ? 'Latest observed · ' : 'Last known · ') + latest; nodes.push(p); }
-  const visibleRecent = groups.length ? recent.filter((text) => text !== 'Tool finished' && !represented.has(text)) : recent;
+  for (const [index, group] of groups.entries()) {
+    const section = document.createElement('div');
+    section.className = 'activity-group';
+    if (index !== 0 || !online || !running || !focus) {
+      const title = document.createElement('div');
+      title.className = 'activity-group-head';
+      title.textContent =
+        (index === 0 && online && (!running || !focus) ? 'Previous · ' : '') + group.heading;
+      section.append(title);
+    } else if (groups.length > 1) {
+      const focus = document.createElement('div');
+      focus.className = 'activity-focus';
+      focus.textContent = 'Newest focus';
+      section.append(focus);
+    }
+    const actions = document.createElement('div');
+    actions.className = 'activity-actions';
+    for (const item of group.items) {
+      const row = document.createElement('div');
+      row.className = 'activity-action' + (item.status === 'failed' ? ' failed' : '');
+      row.textContent = activityRow(item);
+      actions.append(row);
+    }
+    section.append(actions);
+    nodes.push(section);
+  }
+  if (online && !groups.length && activeWork.length) {
+    const p = document.createElement('p');
+    p.textContent = 'Working · ' + activeWork.slice(0, 20).join(' · ');
+    nodes.push(p);
+  }
+  const represented = new Set(
+    groups.flatMap((group) =>
+      group.items.flatMap((item) => {
+        if (item.label !== 'Page update' && item.label !== 'Map update') return [];
+        if (item.status === 'in progress') return [];
+        const subject = item.label === 'Page update' ? 'Page' : 'Map';
+        return [
+          item.receipt === 'updated'
+            ? `${subject} updated`
+            : item.receipt === 'unchanged'
+              ? `${subject} unchanged`
+              : item.receipt === 'failed'
+                ? `${subject} update failed`
+                : `${subject} update outcome unknown`,
+        ];
+      }),
+    ),
+  );
+  if (latest && !represented.has(latest)) {
+    const p = document.createElement('p');
+    p.textContent = (online ? 'Latest observed · ' : 'Last known · ') + latest;
+    nodes.push(p);
+  }
+  const visibleRecent = groups.length
+    ? recent.filter((text) => text !== 'Tool finished' && !represented.has(text))
+    : recent;
   if (visibleRecent.length) {
-    const heading = document.createElement('p'); heading.textContent = online ? 'Recent activity' : 'Last known recent activity';
-    const list = document.createElement('ul'); for (const text of visibleRecent) { const li = document.createElement('li'); li.textContent = text; list.append(li); } nodes.push(heading, list);
+    const heading = document.createElement('p');
+    heading.textContent = online ? 'Recent activity' : 'Last known recent activity';
+    const list = document.createElement('ul');
+    for (const text of visibleRecent) {
+      const li = document.createElement('li');
+      li.textContent = text;
+      list.append(li);
+    }
+    nodes.push(heading, list);
   }
-  if (!nodes.length) { const p = document.createElement('p'); p.textContent = 'No recent outcomes observed.'; nodes.push(p); }
+  if (!nodes.length) {
+    const p = document.createElement('p');
+    p.textContent = 'No recent outcomes observed.';
+    nodes.push(p);
+  }
   details.replaceChildren(...nodes);
+  if (focused) {
+    const current = [...details.querySelectorAll('details')].find((el) => el.dataset.key === focused);
+    const visible = current?.parentElement.closest('details:not([open])') ?? current;
+    const target =
+      tipKey === focused && visible === current
+        ? current?.querySelector('.brief-trigger')
+        : visible?.firstElementChild;
+    target?.focus({ preventScroll: true });
+    if (tipOwner) tipPinned = pinned;
+  }
+  if (displays.length) details.scrollTop = oldTop;
 }
 $('#activityToggle').onclick = () => {
   const position = chatTop();
@@ -693,7 +983,7 @@ function textDraftState(data) {
     Object.keys(data).every((key) => ['running', 'waiting', 'activity', 'draft'].includes(key)) &&
     typeof data.running === 'boolean' && typeof data.waiting === 'boolean' &&
     data.activity && typeof data.activity === 'object' && !Array.isArray(data.activity) &&
-    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest' || key === 'recent' || key === 'groups' || key === 'focus') &&
+    Object.keys(data.activity).every((key) => key === 'active' || key === 'latest' || key === 'recent' || key === 'groups' || key === 'focus' || key === 'displays') &&
     (!Object.prototype.hasOwnProperty.call(data.activity, 'focus') || typeof data.activity.focus === 'boolean') &&
     (!Object.prototype.hasOwnProperty.call(data.activity, 'groups') || (Array.isArray(data.activity.groups) && data.activity.groups.every((group) => group && typeof group === 'object' && typeof group.heading === 'string' && Array.isArray(group.items) && group.items.every((item) => item && typeof item.label === 'string' && typeof item.status === 'string')))) &&
     Array.isArray(data.activity.active) && data.activity.active.every((label) => typeof label === 'string') &&
@@ -758,6 +1048,7 @@ function transcript(data, skipDraft = false) {
   }
 }
 function unpair() {
+  dismissBrief();
   connected = false;
   window.syncPeeks?.();
   clearImages();
@@ -806,6 +1097,7 @@ async function stream(id, signal) {
               Object.prototype.hasOwnProperty.call(data.activity, 'latest') === Object.prototype.hasOwnProperty.call(next.activity, 'latest') &&
               data.activity.latest === next.activity.latest &&
               data.activity.focus === next.activity.focus &&
+              JSON.stringify(data.activity.displays) === JSON.stringify(next.activity.displays) &&
               JSON.stringify(data.activity.groups) === JSON.stringify(next.activity.groups) &&
               data.activity.active.length === next.activity.active.length &&
               data.activity.active.every((label, index) => label === next.activity.active[index]) &&

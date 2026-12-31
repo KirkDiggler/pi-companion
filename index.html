@@ -146,10 +146,44 @@
       }
       #activityAnnouncement, .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
       #activityToggle { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; font-size: inherit; padding: 6px 10px; }
+      #activitySummary { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+      #workActivity.composed #activityToggle { background: #182e34; color: #e1f4f2; border: 1px solid #345056; padding: 10px 12px; font-size: 13px; }
+      .signal { display: inline-flex; align-items: center; gap: 7px; overflow-wrap: anywhere; }
+      .signal:before { content:''; border-radius:50%; width:7px; height:7px; flex:none; background:#9db9bc; }
+      .signal.ok:before { background:var(--mint); }
+      .signal.warn:before { background:#ffc273; }
+      .signal.busy:before { background:#81bfff; }
+      .signal-row { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 12px; padding:9px 10px; color:#adc5c9; border-bottom:1px solid var(--edge); font-size:13px; }
+      .signal-row strong { color:#e1f4f2; min-width:105px; }
+      .signal-row span.warn { color:#ffc273; }
+      .signal-row span.ok { color:var(--mint); }
+      .signal-row span.busy { color:#81bfff; }
       #activityToggle .activity-arrow { flex: none; }
       #activityToggle .activity-arrow::after { content: '▾'; }
       #activityToggle[aria-expanded="true"] .activity-arrow::after { content: '▴'; }
       #activityDetails { max-height: min(24vh, 180px); overflow-y: auto; overscroll-behavior: contain; }
+      .composed #activityDetails { max-height: min(39dvh, 350px); overscroll-behavior: contain; }
+      .status-record, .status-history { color: #b6cdd1; font-size: 13px; margin: 0 6px 0 12px; }
+      .status-record summary, .status-history > summary { cursor:pointer; padding:8px 4px; border-bottom:1px solid #20373c; }
+      .status-record summary strong { color:#ecf5f5; }
+      .status-record summary small { float:right; color:var(--mint); font-size:12px; }
+      .status-record summary small.warning { color:#ffc273; }
+      .status-record div { padding:7px 12px; background:#15282f; line-height:1.7; }
+      .status-history > summary { color:#96b5bc; }
+      .row-purpose {color:#e1ebee;}
+      .row-action {color:#9acbff;}
+      .status-group > summary { cursor:pointer; }
+      .status-group > summary::before { content:'▸'; color:var(--dim); }
+      .status-group[open] > summary::before { content:'▾'; }
+      #currentLine { display:flex; gap:10px; padding:8px 10px; align-items:baseline; font-size:13px; background:#132329; border-bottom:1px solid var(--edge); }
+      #currentLine strong { flex:none; color:var(--mint); font-size:12px; }
+      #currentLine span { min-width:0; color:#d2e3eb; overflow-wrap:anywhere; }
+      #currentLine[hidden] {display:none}
+      #activityDetails .brief-trigger { color:#95c4de; padding:0 5px; margin:0 2px; border:0; width:auto; font-size:16px; background:transparent; cursor:help; }
+      #briefTip:not(:popover-open) {display:none}
+      #briefTip { position:fixed; inset:auto; margin:0; background:#223c43; color:#e6f4f6; border:1px solid #47737a; padding:12px 15px; border-radius:10px; max-width:min(360px,calc(100vw - 24px)); max-height:40dvh; overflow:auto; overflow-wrap:anywhere; font:14px/1.5 system-ui; box-shadow:0 5px 20px #0006; }
+      #briefTip:before { content:'Details'; display:block; color:var(--mint); font-weight:600; margin-bottom:4px; }
+      .status-record summary small {margin-left:8px;}
       #activityDetails p { margin: 4px 0; }
       #activityDetails ul { margin: 4px 0; padding-left: 24px; }
       #activityDetails li { margin: 3px 0; }
@@ -783,6 +817,8 @@
         <div id="activityAnnouncement" role="status" aria-live="polite" aria-atomic="true"></div>
         <section id="workActivity" aria-label="Session activity" hidden>
           <button id="activityToggle" type="button" aria-expanded="true" aria-controls="activityDetails"><span><span class="visually-hidden">Session activity · </span><span id="activitySummary"></span></span><span class="activity-arrow" aria-hidden="true"></span></button>
+          <div id="currentLine" hidden><strong>Current</strong><span></span></div>
+          <div id="briefTip" role="tooltip" popover="manual"></div>
           <div id="activityDetails"></div>
         </section>
         <div id="rollingNotice" class="row" role="status" hidden>Following latest · earlier messages moved out of view; use Load earlier messages to return.</div>

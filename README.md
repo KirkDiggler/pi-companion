@@ -77,6 +77,8 @@ The conversation initially renders the newest 50 messages. Use **Load earlier me
 
 The activity panel above the composer shows bounded groups of observed actions, with progress and failures. When connected and `public_activity_heading` is active in Pi, the model may optionally choose a public focus from a fixed list; otherwise the heading is **Activity**. The focus is not a thought or a promise of future work. A new turn clears the current focus without erasing prior rows, receipts, recent outcomes or call numbering. When idle, the panel shows a latest observed result or recent activity, not ongoing work. Calls made while disconnected are not counted. Unknown Page or Map outcomes remain warnings: open the artifact to check before retrying. An acknowledgement can mean updated, unchanged or failed; a generic tool finishing does not establish success. Connection loss is explicit and displayed activity is last known, not live. Activity is held in memory while sharing and resets when sharing ends or the terminal changes session; it is not an audit log. The model can omit or misclassify a focus, and actions may fall out of the bounded display.
 
+**Agent activity.** A lead can be Ready with background jobs pending. With `pi-subagents` async events, **Observed jobs** shows only jobs seen during this terminal’s current connection. Pending means a start without an observed end, **not** a verified running count. One job may include several workers. Missing starts are marked unmatched; missing finishes can leave a job pending. Rejoining starts fresh. No indicator does not mean no work. Expand a group or row, or hover, focus or tap ⓘ for context. **Current** can show a public action while the panel is folded. See [status sources and limitations](STATUS.md).
+
 By default activity never exposes file targets. To opt in, create `~/.config/pi-companion/activity.json` on the Pi machine, replacing the example path with an exact absolute path you intend to share with **every paired browser**:
 
 ```json
@@ -189,6 +191,7 @@ From a trusted checkout:
 ```sh
 npm ci --ignore-scripts --legacy-peer-deps
 npm test
+npm run walk:status
 npm run walk:sections
 npm run walk:toc
 npm run walk:host

@@ -4,6 +4,8 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+- Show observed background jobs, independently collapsible status groups, row information and a Current line. Optional extension snapshots support locally approved counters. Lifecycle events alone cannot establish a complete running count.
+
 - Compare read-only Page snapshots with **Peek…** without changing the conversation. Resize, fold or focus a reference while working on a draft.
 
 - Switch sessions from a compact or collapsible desktop sidebar with status, draft markers and per-session reading positions.

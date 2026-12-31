@@ -6,6 +6,8 @@ import { linkTool, mapLine, questionType, replyTool, resolveExchange, resolveQue
 import { activity, activityHeadings } from './activity.mjs';
 import { loadActivityTargets } from './activity-targets.mjs';
 import { readFileSync } from 'node:fs';
+import { compose, approvedDisplays } from './status.mjs';
+import { observeJobs } from './observed-jobs.mjs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';
 
@@ -63,8 +65,22 @@ export default function (pi: ExtensionAPI) {
     waiting = false,
     draft: Line | undefined;
   const work = activity({ resolveTarget: loadActivityTargets() });
+  const manifest = approvedDisplays();
+  let observed: unknown;
+  const displays = compose(manifest, () => {
+    if (socket && socket === acknowledged && !socket.destroyed) write(socket, {state: state()});
+  });
+  let stopDisplay: (() => void) | undefined;
+  function resetDisplays() {
+    stopDisplay?.();
+    stopDisplay = undefined;
+    displays.reset();
+    observed = undefined;
+  }
   const state = () => {
-    const activity = work.view();
+    const rows = displays.view();
+    if (observed) rows.unshift(observed);
+    const activity = { ...work.view(), ...(rows.length ? { displays: rows } : {}) };
     return { running, waiting, draft, activity };
   };
   const name = (ctx: ExtensionContext) =>
@@ -92,6 +108,7 @@ export default function (pi: ExtensionAPI) {
   function leave(ctx: ExtensionContext, shutdown = false) {
     clearTimeout(retry);
     retry = undefined;
+    resetDisplays();
     if (!shutdown) enrolled = undefined;
     if (shutdown) work.interrupt();
     else work.reset();
@@ -509,6 +526,7 @@ When showing a local screenshot or mockup to the user, use share_image with its 
       peer.on('close', () => {
         if (socket !== peer) return;
         socket = undefined;
+        resetDisplays();
         work.interrupt();
         ctx.ui.setStatus('phone', undefined);
         if (enrolled && !rejection) {
@@ -535,6 +553,26 @@ When showing a local screenshot or mockup to the user, use share_image with its 
           acknowledged = peer;
           dispatchEnabled = event.dispatchEnabled === true;
           enrolled = { session: ctx.sessionManager.getSessionId(), host: event.host };
+          resetDisplays();
+          // Only subscribe after acknowledgement. Never query provider management APIs.
+          if (pi.events?.on && pi.events?.emit) {
+            const off: Array<() => void> = [];
+            stopDisplay = () => { for (const remove of off) remove?.(); };
+            if (!displays.hasSource('subagents')) {
+              const owner = manager.getSessionFile?.() ?? manager.getSessionId();
+              off.push(observeJobs(pi.events, owner, (row: unknown) => {
+                if (socket !== peer || !shared(ctx)) return;
+                observed = row;
+                write(peer, { state: state() });
+              }));
+            }
+            if (displays.enabled) {
+              off.push(pi.events.on('companion:status:v1:snapshot', (msg: unknown) => {
+                if (socket === peer && shared(ctx)) displays.receive(msg);
+              }));
+              pi.events.emit('companion:status:v1:request', {});
+            }
+          }
           delay = 500;
           ctx.ui.setStatus('phone', 'Pi Companion · /remote disconnect');
         } else if (!joined && event.notice) {

@@ -107,6 +107,13 @@ try {
   await send(snapshot);
   assert.match(await page.locator('#activitySummary').innerText(), /Observed jobs: 2 pending/);
   assert.equal(await page.locator('#currentLine').isHidden(), true);
+  // An event observer is additional to the eight configured snapshot providers.
+  const full = structuredClone(snapshot);
+  for (let i = 1; i <= 8; i++) full.activity.displays.push({ title: `Source ${i}`, state: 'stale' });
+  await send(full);
+  assert.match(await page.locator('#activitySummary').innerText(), /Source 8: no recent signal/);
+  assert.equal(await page.locator('#activityDetails .signal-row').count(), 9);
+  await send(snapshot);
   const group = page.locator('.status-group');
   const row = page.locator('.status-record');
   assert.equal(await group.count(), 1);

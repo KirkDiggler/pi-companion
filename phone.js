@@ -162,7 +162,7 @@ function displayLines(snapshot) {
   if (!Array.isArray(snapshot)) return [];
   const caption = (s) => typeof s === 'string' && /^[A-Za-z][A-Za-z0-9 -]{0,25}$/.test(s);
   return snapshot
-    .slice(0, 8)
+    .slice(0, 9) // Eight configured sources plus the built-in event observer.
     .filter((row) => caption(row?.title))
     .map(({ title, state, metrics, rows }) => {
       if (

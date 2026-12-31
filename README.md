@@ -114,6 +114,10 @@ Open **Page** to see the session’s current understanding, decisions and next s
 
 On a wide desktop, use the Sessions sidebar to switch directly between conversations. Returning via the sidebar restores the session’s draft, chat position and last Page or map view within this tab. Reloading the tab discards unsent drafts. **Compact** and **Hide sessions** are browser-local preferences. The status dot is accompanied by text; **Waiting at terminal** still requires the terminal.
 
+Use **Peek…** on a Page to open read-only snapshots of other connected sessions’ current Pages without switching conversations. Nothing is sent to either session. Remove and re-add a reference to get a newer revision. Attachments appear as text and diagrams as source. Feedback belongs to your own Page only. References close when you switch sessions or lose the connection.
+
+Drag a reference’s bottom edge or use its up/down arrow keys to resize. **Fold** hides the body. **Focus** gives one reference the Page pane and folds the others, leaving chat in place on a wide desktop. **Unfocus** returns to comparison. Crossing between desktop and narrow layouts can shift the reading position.
+
 On a wide desktop, Page and Shape Map open beside the live conversation. Drag the divider to change the split, or focus it and use the left and right arrow keys; Home and End move to the limits. **Reset split** restores the default. The preference is stored locally in this browser and applies across sessions; it is not sent to Pi or shared with other browser profiles. Both panes retain a minimum width. Each pane scrolls independently; **Focus work** expands the Page or map, and **Conversation** returns to chat alone. On narrower screens, Companion keeps the single-view layout.
 
 Select **Shape map**, then a component or connection. Preview the context and choose **Ask Pi** or **Send decision**. The chat reference opens that revision. If the map changes during a question, **Latest** opens the new version. Older revisions accept questions but not new decisions.

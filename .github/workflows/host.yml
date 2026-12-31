@@ -32,6 +32,9 @@ jobs:
       - name: Offline transcript browser walk
         if: runner.os == 'Linux'
         run: node transcript-walk.mjs
+      - name: Offline Page reference browser walk
+        if: runner.os == 'Linux'
+        run: node peek-walk.mjs
       - name: Git install, paired Chrome and two Pi sessions
         run: npm run walk:host
       - name: Private HTTPS and passkeys (simulated tailnet)

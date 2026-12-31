@@ -759,6 +759,7 @@ function transcript(data, skipDraft = false) {
 }
 function unpair() {
   connected = false;
+  window.syncPeeks?.();
   clearImages();
   sessionStorage.removeItem('access');
   location.replace('/');
@@ -819,6 +820,7 @@ async function stream(id, signal) {
         const reconnect = !connected;
         connected = true;
         roster = data.sessions;
+        window.syncPeeks?.();
         $('#build').textContent = data.version;
         drawBoard(data.work || []);
         if (reconnect || (active && !selected())) navigate();
@@ -835,6 +837,7 @@ async function stream(id, signal) {
       if (id) loaded = false;
       else {
         connected = false;
+        window.syncPeeks?.();
         paintRoster();
       }
       controls();
@@ -861,6 +864,8 @@ function navigate() {
   restoreWorkspace = undefined;
   if (changed && active && views.has(active)) {
     const previous = views.get(active);
+    // Hand the independent Page scroll position back before saving the route.
+    clearPeeks();
     previous.route = currentRoute;
     if (artifactOpen) previous.workspacePosition = splitView() ? $('#workspace').scrollTop : scrollY;
   }

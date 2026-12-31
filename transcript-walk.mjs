@@ -861,11 +861,14 @@ try {
   await rail.keyboard.press('ArrowRight');
   assert(await rail.locator('#live').evaluate(el => el.getBoundingClientRect().width) > dividerBefore, 'divider works with compact rail');
   await rail.evaluate(ids => {
+    window.peekCalls = [];
+    window.syncPeeks = () => peekCalls.push({connected, ids: roster.map(s => s.id)});
     synthetic.emit('root', {sessions:[{id:ids[1],name:'Other',running:true,waiting:false}],version:'test',work:[]});
   }, ids);
   await rail.waitForFunction(id => !document.querySelector('#sessionRail [data-id="'+id+'"]'), ids[0]);
+  assert.deepEqual(await rail.evaluate(() => peekCalls[0]), {connected:true, ids:[ids[1]]}, 'removal sync sees new roster');
   await rail.evaluate(() => synthetic.close('root'));
-  await rail.waitForFunction(() => !connected);
+  await rail.waitForFunction(() => peekCalls.some(call => !call.connected));
   assert.equal(await rail.locator('#sessionRail').isHidden(), true, 'disconnection hides stale roster');
   // Restore connectivity for the collapse persistence check.
   await rail.evaluate(ids => { connected = true; roster = ids.map((id, i) => ({id,name:'Synthetic '+i})); paintRoster(); }, ids);

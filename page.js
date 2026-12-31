@@ -315,13 +315,16 @@ function updatePeekFocus() {
 function removePeek(id) {
   const peek = peeks.get(id);
   if (!peek) return;
+  // A display:none Page reports zero even when its scroll position is retained.
+  if (focusedPeek === id) {
+    focusedPeek = undefined;
+    updatePeekFocus();
+  }
   const restoreScroll = peeks.size === 1 && desktopPeekLayout() ? ownPage.scrollTop : null;
   peeks.delete(id);
   peek.controller.abort();
   clearImages(peek.card);
   peek.card.remove();
-  if (focusedPeek === id) focusedPeek = undefined;
-  updatePeekFocus();
   if (restoreScroll !== null) {
     workspace.scrollTop += ownPage.getBoundingClientRect().top - workspace.getBoundingClientRect().top + restoreScroll;
   }

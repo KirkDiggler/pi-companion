@@ -129,7 +129,11 @@ try {
   assert.equal(await page.locator('.peek-card').count(), 1);
   assert(!((await page.locator('#workspace').innerText()).includes('LATE SECRET')));
   await own.evaluate(el => { el.scrollTop = 300; });
+  await page.locator('.peek-focus').click();
+  assert(!await own.isVisible());
   await page.locator('.peek-remove').click();
+  const offset = await own.evaluate(el => el.closest('#workspace').getBoundingClientRect().top - el.getBoundingClientRect().top);
+  assert(Math.abs(offset - 300) < 2, `removing focused reference restores Page offset, got ${offset}`);
   assert.equal(await page.locator('.peek-card').count(), 0, 'remove closes reference');
   assert(await page.locator('#workspace').evaluate(el => el.scrollTop > 0), 'removing last reference retains own Page scroll position');
   await page.locator('#peekToggle').click();

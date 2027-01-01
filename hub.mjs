@@ -14,7 +14,7 @@ import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
 import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
 import { linkTool, replyTool } from './map-chat.mjs';
-import { createWorkspace, workspaceTool, WorkspaceError, linkedWorkspaceId } from './workspace.mjs';
+import { createWorkspace, joinWorkspace, workspaceTool, WorkspaceError, linkedWorkspaceId } from './workspace.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -298,20 +298,22 @@ const server = createServer((socket) => {
       });
       return;
     }
-    if (msg.workspaceCreate || msg.workspace) {
-      // Creation is a separate terminal command, never an agent operation.
+    if (msg.workspaceCreate || msg.workspaceJoin || msg.workspace) {
+      // Binding is a separate terminal command, never an agent operation.
       const request = msg.workspace;
+      const binding = msg.workspaceJoin || msg.workspaceCreate;
       let job;
-      if (msg.workspaceCreate && !request && typeof msg.workspaceCreate.name === 'string' &&
-          Object.keys(msg.workspaceCreate).length === 1) {
-        job = createWorkspace(entry.session, msg.workspaceCreate.name).then(result => {
+      if (binding && !(msg.workspaceCreate && msg.workspaceJoin) && !request &&
+          typeof binding.name === 'string' && Object.keys(binding).length === 1) {
+        const bind = msg.workspaceJoin ? joinWorkspace : createWorkspace;
+        job = bind(entry.session, binding.name).then(result => {
           for (const peer of sessions.values()) {
             if (peer.session === entry.session) peer.workspaceId = result.workspace.id;
           }
           announce();
           return result;
         });
-      } else if (request && !msg.workspaceCreate && typeof request === 'object' &&
+      } else if (request && !binding && typeof request === 'object' &&
                  validWorkspaceArgs(request.operation, request.args)) {
         job = Promise.resolve().then(() => workspaceTool(entry.session, request.operation, request.args));
       } else job = Promise.reject(Error('Invalid workspace request'));

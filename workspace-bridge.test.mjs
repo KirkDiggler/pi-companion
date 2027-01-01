@@ -132,12 +132,19 @@ test(
     await commands.workspace.handler('create Ephemeral', ctx);
     assert.equal(confirms.length, 0);
     assert.match(notices.at(-1), /persistent/i);
+    await commands.workspace.handler('join My Workspace', ctx);
+    assert.match(notices.at(-1), /persistent/i);
+    assert.equal(tools.join_workspace, undefined);
     ctx.sessionManager.getSessionFile = () => root + '/saved.jsonl';
     confirmation = false;
     await commands.workspace.handler('create Cancelled', ctx);
     assert.match(confirms.at(-1).join(' '), /all paired browsers.*read.*disconnected/i);
     assert(!notices.some((s) => s.includes('Cancelled')));
+    await commands.workspace.handler('join Cancelled', ctx);
+    assert.match(confirms.at(-1).join(' '), /Cancelled.*read and edit/i);
     confirmation = true;
+    await commands.workspace.handler('join Missing', ctx);
+    assert.match(notices.at(-1), /not found/i);
     await commands.workspace.handler('create My Workspace', ctx);
     assert(notices.some((s) => s.includes('My Workspace')));
     const result = JSON.parse(
@@ -166,6 +173,9 @@ test(
       /Workspace request failed/,
     );
     await commands.workspace.handler('create failure', ctx);
+    assert.match(notices.at(-1), /already linked/i);
+    await commands.workspace.handler('join My Workspace', ctx);
+    assert.match(notices.at(-1), /Workspace joined: My Workspace/);
     assert(!notices.some((s) => s.includes('/secret')));
     let release;
     confirmGate = new Promise((resolve) => (release = resolve));
@@ -211,6 +221,12 @@ test(
     assert.equal(reply.problem, true);
     send({ contribution: 'three', workspace: { operation: 'list_workspace', args: { workspace: 'other' } } });
     reply = await waitFor(() => messages.find((m) => m.ack === 'three'));
+    assert.equal(reply.problem, true);
+    send({
+      contribution: 'four',
+      workspace: { operation: 'join_workspace', args: { name: 'My Workspace' } },
+    });
+    reply = await waitFor(() => messages.find((m) => m.ack === 'four'));
     assert.equal(reply.problem, true);
     peer.destroy();
   },

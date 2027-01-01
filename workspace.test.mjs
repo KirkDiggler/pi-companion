@@ -7,6 +7,53 @@ import { createWorkspace, workspaceTool, browseWorkspace } from './workspace.mjs
 
 const a = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
   b = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+test('join shares one existing history, not a session, and refuses reassignment', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'companion-join-'));
+  process.env.COMPANION_HOME = home;
+  try {
+    const { joinWorkspace, linkedWorkspaceId } = await import('./workspace.mjs');
+    const c = 'c'.repeat(36),
+      d = 'd'.repeat(36);
+    const first = await createWorkspace(a, 'Design team');
+    const second = await createWorkspace(c, 'Other');
+    assert.equal(typeof joinWorkspace, 'function');
+    await assert.rejects(joinWorkspace(b, 'Missing'), /not found/i);
+    await assert.rejects(linkedWorkspaceId(b));
+    await Promise.all([b, d].map((session) => joinWorkspace(session, 'Design team')));
+    assert.deepEqual(await joinWorkspace(b, 'Design team'), first);
+    assert.deepEqual(await joinWorkspace(a, 'Design team'), first);
+    assert.equal(await linkedWorkspaceId(d), first.workspace.id);
+    await assert.rejects(joinWorkspace(b, 'Other'), /already linked/);
+    await assert.rejects(createWorkspace(b, 'Another'), /already linked/);
+    assert.deepEqual((await browseWorkspace()).items, [first.workspace, second.workspace]);
+    const { id } = await workspaceTool(a, 'create_workspace_page', {
+      kind: 'page',
+      title: 'Question',
+      summary: 'Try a larger cast',
+      markdown: 'Original',
+    });
+    const { base } = await workspaceTool(b, 'read_workspace', { id });
+    await workspaceTool(a, 'update_workspace_page', { id, base, markdown: 'New question' });
+    await assert.rejects(
+      workspaceTool(b, 'update_workspace_page', { id, base, markdown: 'Overwrite' }),
+      /Revision changed/,
+    );
+    const fresh = await workspaceTool(b, 'read_workspace', { id, view: 'full' });
+    assert.equal(fresh.markdown, 'New question');
+    await workspaceTool(b, 'update_workspace_page', { id, base: fresh.base, markdown: 'Answer' });
+    assert.equal((await workspaceTool(a, 'read_workspace', { id, view: 'full' })).markdown, 'Answer');
+    await assert.rejects(workspaceTool(c, 'read_workspace', { id }));
+    const outsider = 'e'.repeat(36);
+    const attempts = await Promise.allSettled(
+      ['Design team', 'Other'].map((name) => joinWorkspace(outsider, name)),
+    );
+    assert.equal(attempts.filter((r) => r.status === 'fulfilled').length, 1);
+  } finally {
+    delete process.env.COMPANION_HOME;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('private workspaces, revisions, tree, pagination and browser projection', async () => {
   const home = await mkdtemp(join(tmpdir(), 'companion-ws-'));
   process.env.COMPANION_HOME = home;

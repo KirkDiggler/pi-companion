@@ -98,7 +98,10 @@ function terminal(sessionFile) {
   const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
   createInterface({ input: child.stdout }).on('line', (line) => {
     const event = JSON.parse(line);
-    if (event.method === 'confirm' && event.title === 'Create saved workspace?')
+    if (
+      event.method === 'confirm' &&
+      ['Create saved workspace?', 'Join saved workspace?'].includes(event.title)
+    )
       send({ type: 'extension_ui_response', id: event.id, confirmed: true });
     events.push(event);
   });
@@ -111,6 +114,7 @@ function terminal(sessionFile) {
   }
   return {
     command,
+    rename: (name) => send({ type: 'set_session_name', name }),
     async stopForResume() {
       const id = String(++seq);
       send({ type: 'get_state', id });
@@ -163,6 +167,8 @@ try {
   );
   const a = terminal(),
     b = terminal();
+  a.rename('Engineering discussion');
+  b.rename('Creative direction');
   await a.command('/remote connect 127.0.0.1');
   const firstPin = await a.notice(/PIN: /);
   await b.command('/join');
@@ -225,6 +231,64 @@ try {
   assert.equal(await draft.inputValue(), 'Keep this thought');
   assert.equal(tab.url(), route);
   assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await tab.setViewportSize({ width: 1440, height: 900 });
+  const builder = terminal();
+  builder.rename('Prototype Builder');
+  await builder.command('/join');
+  await builder.notice(/Joined Companion dashboard/);
+  await builder.command('/workspace join Creative');
+  await builder.notice(/Workspace joined: Creative/);
+  const discussions = other.locator('.surface-rail-session');
+  await discussions.nth(1).waitFor();
+  assert.equal(await homes.count(), 2);
+  assert.equal(await discussions.count(), 2);
+  const switchTo = async (name) => {
+    const row = discussions.filter({ hasText: name });
+    await row.click();
+    await tab.locator('#title').filter({ hasText: name }).waitFor();
+  };
+  await switchTo('Creative direction');
+  await draft.fill('Think about the whole story');
+  await switchTo('Prototype Builder');
+  assert.equal(await draft.inputValue(), '');
+  await draft.fill('Try a larger cast');
+  await switchTo('Creative direction');
+  assert.equal(await draft.inputValue(), 'Think about the whole story');
+  await switchTo('Prototype Builder');
+  assert.equal(await draft.inputValue(), 'Try a larger cast');
+  const shared = await builder.tool('list_workspace');
+  assert.equal(shared.workspace.name, 'Creative');
+  assert.equal(shared.items[0].title, 'Principles');
+  const { id: experiment } = await builder.tool('create_workspace_page', {
+    kind: 'page',
+    title: 'Experiment',
+    summary: 'Compare two casts',
+    markdown: 'First pass',
+  });
+  const source = await b.tool('read_workspace', { id: experiment, view: 'full' });
+  assert.equal(source.markdown, 'First pass');
+  await b.tool('update_workspace_page', {
+    id: experiment,
+    base: source.base,
+    markdown: 'Try ten characters',
+  });
+  await switchTo('Creative direction');
+  await builder.command('/remote disconnect');
+  const builderAgain = terminal(await builder.stopForResume());
+  await builderAgain.command('/join');
+  await builderAgain.notice(/Joined Companion dashboard/);
+  await discussions.nth(1).waitFor();
+  assert.equal(await draft.inputValue(), 'Think about the whole story');
+  await b.command('/remote disconnect');
+  const pass = await builderAgain.tool('read_workspace', { id: experiment, view: 'full' });
+  assert.equal(pass.markdown, 'Try ten characters');
+  await builderAgain.tool('update_workspace_page', {
+    id: experiment,
+    base: pass.base,
+    markdown: 'Second pass',
+  });
+  // Keep this peer connected during the unrelated writer’s restart: the on-demand hub exits on last disconnect.
+  console.log('PASS two conversations: independent drafts, shared edits, writer resume and original offline');
   assert.deepEqual(errors, []);
   await browser.close();
   browser = null;
@@ -237,7 +301,7 @@ try {
   await resumed.notice(/Joined Companion dashboard/);
   assert.equal((await resumed.tool('list_workspace')).workspace.name, 'Engineering');
   console.log('PASS real Pi: consent, independent writes, section updates and fresh process resume');
-  await b.command('/remote disconnect');
+  await builderAgain.command('/remote disconnect');
   await resumed.command('/remote shutdown');
   await wait(() => !existsSync(root + '/pi-companion/hub.sock'), 'shutdown');
   for (const c of children)

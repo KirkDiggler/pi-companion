@@ -22,6 +22,20 @@ Continue a [Pi](https://pi.dev/) coding session from your phone or another brows
 
 After connecting a **persistent** Pi session, run `/workspace create My project` in that terminal and confirm. This creates an independent local Git history and links this session once. Use a distinct name. **All paired browsers can read all saved workspaces**, even after the writer disconnects. Use only content suitable for those browsers. Existing session Pages and Maps are separate; nothing is imported. There is no reassignment or deletion interface yet.
 
+### Start another conversation in the same workspace
+
+Start a **fresh persistent Pi session** for the new topic. Give it a distinct name and connect it to the existing Companion hub. For example, if the workspace is called `My project`, enter these separately in the new Pi terminal:
+
+```text
+/name Prototype Builder
+/join
+/workspace join My project
+```
+
+Confirm the exact workspace name. The new conversation can **read and edit every workspace Page**, including existing work. Each conversation keeps its own model context, chat, draft, session Page and Map. Joining does not copy a transcript, send a message to the other conversation or change which chat you are writing in. The usual connected-session Page sharing rules still apply. Linked live conversations appear together in the sidebar; on a phone open **☰ Workspaces**. Use **Refresh** for new directory entries. A resumed session keeps its link; joining the same workspace again is harmless. A session cannot switch workspaces. Names are case-sensitive. The original conversation need not be online, but the hub must be running.
+
+### Maintain your workspace
+
 Ask Pi to create a directory with a purpose and a Page inside, for example a `Decisions` directory and a `Why we changed the build` Page. While connected, `list_workspace` browses one level, `read_workspace` returns a summary, section list, individual section or full Markdown, `create_workspace_page` creates a directory or Page, and `update_workspace_page` changes the selected node against a read revision. Any intervening workspace change invalidates that revision. Use `next` as the next offset together with the returned `revision`; restart the read on conflict (20 items or 8,000 UTF-16 units). A directory can have its own Markdown overview. Structure is yours to choose.
 
 On the **Sessions** screen choose **Workspaces**. Browsing is read-only and never prompts Pi. The hub must be running: on-demand stops on last disconnect; persistent Travel Mode can serve the reader without a connected terminal. Resume the same Pi session to write again. Directory depth statistics exclude the root; depth over three is counted, not blocked. Reading size is serialized characters returned, not tokens. The initial implementation reads a JSON snapshot per workspace, limited to 64 MiB including metadata; long Markdown is shown in plain-text chunks. Keep the trial small.

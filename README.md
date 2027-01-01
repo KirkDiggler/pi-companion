@@ -22,9 +22,35 @@ Continue a [Pi](https://pi.dev/) coding session from your phone or another brows
 
 After connecting a **persistent** Pi session, run `/workspace create My project` in that terminal and confirm. This creates an independent local Git history and links this session once. Use a distinct name. **All paired browsers can read all saved workspaces**, even after the writer disconnects. Use only content suitable for those browsers. Existing session Pages and Maps are separate; nothing is imported. There is no reassignment or deletion interface yet.
 
+### Start another conversation in the same workspace
+
+Start a **fresh persistent Pi session** for the new topic. Give it a distinct name and connect it to the existing Companion hub. For example, if the workspace is called `My project`, enter these separately in the new Pi terminal:
+
+```text
+/name Prototype Builder
+/join
+/workspace join My project
+```
+
+Confirm the exact workspace name. The new conversation can **read and edit every workspace Page**, including existing work. Each conversation keeps its own model context, chat, draft, session Page and Map. Joining does not copy a transcript, send a message to the other conversation or change which chat you are writing in. The usual connected-session Page sharing rules still apply. Linked live conversations appear together in the sidebar; on a phone open **☰ Workspaces**. Use **Refresh** for new directory entries. A resumed session keeps its link; joining the same workspace again is harmless. A session cannot switch workspaces. Names are case-sensitive. The original conversation need not be online, but the hub must be running.
+
+### Maintain your workspace
+
 Ask Pi to create a directory with a purpose and a Page inside, for example a `Decisions` directory and a `Why we changed the build` Page. While connected, `list_workspace` browses one level, `read_workspace` returns a summary, section list, individual section or full Markdown, `create_workspace_page` creates a directory or Page, and `update_workspace_page` changes the selected node against a read revision. Any intervening workspace change invalidates that revision. Use `next` as the next offset together with the returned `revision`; restart the read on conflict (20 items or 8,000 UTF-16 units). A directory can have its own Markdown overview. Structure is yours to choose.
 
 On the **Sessions** screen choose **Workspaces**. Browsing is read-only and never prompts Pi. The hub must be running: on-demand stops on last disconnect; persistent Travel Mode can serve the reader without a connected terminal. Resume the same Pi session to write again. Directory depth statistics exclude the root; depth over three is counted, not blocked. Reading size is serialized characters returned, not tokens. The initial implementation reads a JSON snapshot per workspace, limited to 64 MiB including metadata; long Markdown is shown in plain-text chunks. Keep the trial small.
+
+### Consult a workspace while writing
+
+While connected in a conversation, use the desktop sidebar or the **☰ Workspaces** button on narrow screens. The sidebar groups live conversations by their linked workspace; other sessions remain available. Choose a saved Page to read it directly without sending anything to a model or changing recipients. Expand one workspace at a time. Hover over or tap **Pages** to browse, focus a page name for its summary, then select it to replace that reference. Heading buttons jump within a complete Page. Use **+ Peek workspace** on desktop to compare. Use **Refresh** to reload the directory listings and select a page again to reopen a changed snapshot.
+
+Desktop layouts keep one composer: conversation only, two halves, a half with two quarters, or four quarters. **Use this pane** targets the next reference. **Focus reference** enlarges it; Escape restores the layout. On a phone choose **Back to draft**. Drag the sidebar and conversation dividers, use arrow keys or double-click to reset. The tab remembers the open snapshots, desktop layout, reading positions and chat split separately for each connected conversation. These are not live mirrors. Refreshing the browser, disconnecting that conversation or losing the dashboard connection clears the corresponding view memory.
+
+### Upgrading to 0.10.0
+
+Keep a trusted checkout of the prior build. Save drafts and wait for jobs to finish. Stop the old hub with `/remote shutdown` once, then update using your existing installation method. Do not mix managed Travel Mode and a second Pi package installation. Re-enable Travel Mode if applicable, restart Pi processes and use `pi -r` to resume the original conversations. Check `/remote version` and `/remote status`, use `/join` if needed and refresh browser tabs. Old terminals cannot join the new hub. Existing workspace links need no migration command.
+
+For rollback, stop the hub, preserve the local Companion data and reinstall the prior trusted build using the same method. Older builds do not recognize additional workspace writers: avoid changing bindings or creating workspaces with an older build. Never restore older workspace data over newer edits.
 
 ## Quick start
 
@@ -190,7 +216,7 @@ Save browser drafts and board notes first. `/remote shutdown` disconnects every 
 | Git via Pi | `pi update git:github.com/KirkDiggler/pi-companion` | `pi remove git:github.com/KirkDiggler/pi-companion` |
 | Managed Linux | Run `bash install.sh` from an updated, trusted checkout | `pi remove "$HOME/.local/share/pi-companion/app"` unregisters the package |
 
-For **on-demand** hosting, run `/remote shutdown` before updating or removing. Afterward, `/reload` each idle Pi terminal. To resume hosting, reconnect and pair again. For **Travel Mode**, follow its [update and removal steps](TRAVEL.md#update-or-remove) instead. Removing the extension does not erase local artifacts.
+For **on-demand** hosting, run `/remote shutdown` before updating or removing. Afterward, restart idle Pi processes and resume the original conversations with `pi -r`. To resume hosting, reconnect and pair again. For **Travel Mode**, follow its [update and removal steps](TRAVEL.md#update-or-remove) instead. Removing the extension does not erase local artifacts.
 
 ## Development checks
 

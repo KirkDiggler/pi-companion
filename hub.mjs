@@ -14,7 +14,7 @@ import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
 import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
 import { linkTool, replyTool } from './map-chat.mjs';
-import { createWorkspace, workspaceTool, WorkspaceError } from './workspace.mjs';
+import { createWorkspace, joinWorkspace, workspaceTool, WorkspaceError, linkedWorkspaceId } from './workspace.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -30,9 +30,10 @@ setInterval(() => board.tick(), 1000).unref();
 const roster = () => ({
   version,
   work: board.list(),
-  sessions: [...sessions.values()].map(({ id, name, state }) => ({
+  sessions: [...sessions.values()].map(({ id, name, state, workspaceId }) => ({
     id,
     name,
+    ...(workspaceId ? {workspaceId} : {}),
     running: state.running,
     waiting: state.waiting,
   })),
@@ -109,7 +110,7 @@ function register(socket, hello) {
   if (hello.version !== version) {
     socket.end(
       JSON.stringify({
-        notice: `Companion version mismatch: terminal ${hello.version ?? 'unknown'}, hub ${version}. Run /reload and /remote version in this terminal before reconnecting.`,
+        notice: `Companion version mismatch: terminal ${hello.version ?? 'unknown'}, hub ${version}. Use matching builds. Restart idle Pi processes, resume with pi -r and check /remote version before reconnecting.`,
       }) + '\n',
     );
     return;
@@ -157,6 +158,11 @@ function register(socket, hello) {
     return false;
   });
   sessions.set(id, entry);
+  linkedWorkspaceId(entry.session).then(workspaceId => {
+    if (sessions.get(id) !== entry || entry.workspaceId) return;
+    entry.workspaceId = workspaceId;
+    announce();
+  }).catch(() => {}); // Unbound or unavailable: retain normal session navigation.
   if (!phone) {
     phone = dashboard(socket);
   }
@@ -292,14 +298,22 @@ const server = createServer((socket) => {
       });
       return;
     }
-    if (msg.workspaceCreate || msg.workspace) {
-      // Creation is a separate terminal command, never an agent operation.
+    if (msg.workspaceCreate || msg.workspaceJoin || msg.workspace) {
+      // Binding is a separate terminal command, never an agent operation.
       const request = msg.workspace;
+      const binding = msg.workspaceJoin || msg.workspaceCreate;
       let job;
-      if (msg.workspaceCreate && !request && typeof msg.workspaceCreate.name === 'string' &&
-          Object.keys(msg.workspaceCreate).length === 1) {
-        job = Promise.resolve().then(() => createWorkspace(entry.session, msg.workspaceCreate.name));
-      } else if (request && !msg.workspaceCreate && typeof request === 'object' &&
+      if (binding && !(msg.workspaceCreate && msg.workspaceJoin) && !request &&
+          typeof binding.name === 'string' && Object.keys(binding).length === 1) {
+        const bind = msg.workspaceJoin ? joinWorkspace : createWorkspace;
+        job = bind(entry.session, binding.name).then(result => {
+          for (const peer of sessions.values()) {
+            if (peer.session === entry.session) peer.workspaceId = result.workspace.id;
+          }
+          announce();
+          return result;
+        });
+      } else if (request && !binding && typeof request === 'object' &&
                  validWorkspaceArgs(request.operation, request.args)) {
         job = Promise.resolve().then(() => workspaceTool(entry.session, request.operation, request.args));
       } else job = Promise.reject(Error('Invalid workspace request'));

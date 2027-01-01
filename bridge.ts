@@ -698,21 +698,27 @@ When showing a local screenshot or mockup to the user, use share_image with its 
     }
   }
   pi.registerCommand('workspace', {
-    description: 'Create a saved workspace for this shared session: /workspace create <name>.',
+    description: 'Link this conversation: /workspace create <name> or /workspace join <name>.',
     handler: async (args, ctx) => {
-      const match = /^create\s+(.+?)\s*$/.exec(args.trim());
-      if (!match) return ctx.ui.notify('Use /workspace create <name>.', 'warning');
+      const match = /^(create|join) +([^\x00-\x1f\x7f]{1,100})$/.exec(args.trim());
+      if (!match) return ctx.ui.notify('Use /workspace create <name> or /workspace join <name>.', 'warning');
+      const joining = match[1] === 'join';
+      const name = match[2].trim();
       if (!shared(ctx)) return ctx.ui.notify('Join the Companion dashboard first.', 'warning');
-      if (!ctx.sessionManager.getSessionFile?.()) return ctx.ui.notify('Use a persistent Pi session to create a workspace.', 'warning');
+      if (!ctx.sessionManager.getSessionFile?.()) return ctx.ui.notify('Use a persistent Pi session to link a workspace.', 'warning');
       const peer = socket;
-      const accepted = await ctx.ui.confirm('Create saved workspace?', 'ALL paired browsers can read saved workspaces, even when disconnected. Create this workspace for the current session?');
+      const accepted = await ctx.ui.confirm(joining ? 'Join saved workspace?' : 'Create saved workspace?',
+        `Workspace: “${name}”. This conversation will be able to read and edit every Page in it. ` +
+        'ALL paired browsers can read saved workspaces, even when disconnected. This link persists and cannot be reassigned here.');
       if (!accepted) return;
       if (!shared(ctx) || socket !== peer) return ctx.ui.notify('Companion session changed. Try again.', 'warning');
       try {
-        const result = JSON.parse(await contribute({ workspaceCreate: { name: match[1] } }));
-        ctx.ui.notify(`Workspace created: ${result.workspace.name}`, 'info');
-      } catch {
-        ctx.ui.notify('Workspace creation failed. Check the name and whether this session already has a workspace.', 'error');
+        const result = JSON.parse(await contribute(joining ? { workspaceJoin: { name } } : { workspaceCreate: { name } }));
+        ctx.ui.notify(`Workspace ${joining ? 'joined' : 'created'}: ${result.workspace.name}`, 'info');
+      } catch (error) {
+        const message = error instanceof Error && error.message.startsWith('Workspace request failed:')
+          ? error.message : 'Workspace link not confirmed. Check the dashboard and /remote version before retrying.';
+        ctx.ui.notify(message, 'error');
       }
     },
   });

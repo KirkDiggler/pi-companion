@@ -636,6 +636,8 @@ function paintRail() {
     row.title = s.name + ' · ' + row.querySelector('small').textContent;
   }
   updateRail();
+  window.workspaceRail?.sync();
+  window.workspaceSurface?.sync();
 }
 function paintRoster() {
   const count = roster.filter((s) => s.waiting).length;
@@ -764,9 +766,32 @@ $('#resetSplit').onclick = () => {
   try { localStorage.removeItem(splitKey); } catch {}
   updateSplit();
 };
-function splitView() { return artifactOpen && wideLayout.matches; }
+function splitView() { return (artifactOpen || workarea.classList.contains('surface-open')) && wideLayout.matches; }
+// Carry the same visible words between the window and the independent chat scroller.
+let surfaceAnchor;
+window.withSurfaceLayout = change => {
+  if (!wideLayout.matches || !active || artifactOpen) return change();
+  if (chatVisible()) {
+    const follow = chatAtBottom();
+    surfaceAnchor = {follow, top:chatTop(), point:follow ? null : captureReadingAnchor(chatScroll)};
+  }
+  change();
+  if (!chatVisible() || !surfaceAnchor) return;
+  const {follow, top, point} = surfaceAnchor;
+  surfaceAnchor = undefined;
+  if (follow) chatBottom();
+  else if (point?.range.startContainer.isConnected) scrollChat(chatTop()+point.range.getBoundingClientRect().top-point.top);
+  else scrollChat(top);
+};
+window.readSaved = async (args = {}) => {
+  const query = new URLSearchParams(args).toString();
+  const res = await fetch('/workspaces' + (query ? '?' + query : ''), {headers:headers()});
+  if (res.status === 401) unpair();
+  if (!res.ok) throw Error('Saved reference unavailable');
+  return res.json();
+};
 function chatVisible() {
-  return !$('#live').hidden && !(splitView() && workarea.classList.contains('focus-workspace'));
+  return !$('#live').hidden && !(splitView() && (workarea.classList.contains('focus-workspace') || workarea.classList.contains('surface-focus')));
 }
 function chatTop() { return splitView() ? chatScroll.scrollTop : scrollY; }
 function chatAtBottom() {
@@ -1052,6 +1077,8 @@ function transcript(data, skipDraft = false) {
 function unpair() {
   dismissBrief();
   connected = false;
+  window.workspaceSurface?.clear();
+  window.workspaceRail?.sync();
   window.syncPeeks?.();
   clearImages();
   sessionStorage.removeItem('access');
@@ -1154,6 +1181,12 @@ function navigate() {
     $('#notice').textContent = 'Session disconnected. Choose another session.';
   } else if (next) $('#notice').textContent = '';
   const changed = active !== next;
+  // Save the offset in the split that will be restored, before clear() reflows it.
+  const surfaceTop = changed && splitView() && !artifactOpen && chatVisible() ? chatTop() : undefined;
+  // The same chat wraps at different widths in reference and session Page modes.
+  const detour = !changed && active && splitView() && chatVisible() && !chatAtBottom()
+    ? captureReadingAnchor(chatScroll) : null;
+  if (changed || section) window.workspaceSurface?.clear();
   restoreWorkspace?.disconnect();
   restoreWorkspace = undefined;
   if (changed && active && views.has(active)) {
@@ -1164,7 +1197,7 @@ function navigate() {
     if (artifactOpen) previous.workspacePosition = splitView() ? $('#workspace').scrollTop : scrollY;
   }
   currentRoute = next ? location.hash.slice(1) : '';
-  if (active && chatVisible()) views.get(active).position = chatTop();
+  if (active && chatVisible()) views.get(active).position = surfaceTop ?? chatTop();
   if (changed) {
     if (active && views.has(active)) views.get(active).main = $('main');
     clearImages($('#draft'));
@@ -1208,6 +1241,7 @@ function navigate() {
   if (active && chatVisible()) {
     resizeDraft();
     scrollChat(views.get(active).position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
+    if (detour && splitView() && restoreReadingAnchor(chatScroll, detour)) views.get(active).position = chatTop();
   }
   if (artifactOpen) {
     workspacePosition = changed ? (views.get(active)?.workspacePosition || 0) : 0;

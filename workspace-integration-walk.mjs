@@ -44,7 +44,10 @@ const model = createServer(async (req, res) => {
           },
         ],
       }
-    : { role: 'assistant', content: 'Done' };
+    : {
+        role: 'assistant',
+        content: 'A long wrapping conversation for checking reading positions. '.repeat(60),
+      };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const choice of [
     { delta, finish_reason: null },
@@ -98,7 +101,10 @@ function terminal(sessionFile) {
   const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
   createInterface({ input: child.stdout }).on('line', (line) => {
     const event = JSON.parse(line);
-    if (event.method === 'confirm' && event.title === 'Create saved workspace?')
+    if (
+      event.method === 'confirm' &&
+      ['Create saved workspace?', 'Join saved workspace?'].includes(event.title)
+    )
       send({ type: 'extension_ui_response', id: event.id, confirmed: true });
     events.push(event);
   });
@@ -111,6 +117,7 @@ function terminal(sessionFile) {
   }
   return {
     command,
+    rename: (name) => send({ type: 'set_session_name', name }),
     async stopForResume() {
       const id = String(++seq);
       send({ type: 'get_state', id });
@@ -163,8 +170,10 @@ try {
   );
   const a = terminal(),
     b = terminal();
+  a.rename('Engineering discussion');
+  b.rename('Creative direction');
   await a.command('/remote connect 127.0.0.1');
-  await a.notice(/PIN: /);
+  const firstPin = await a.notice(/PIN: /);
   await b.command('/join');
   await b.notice(/Joined Companion dashboard/);
   for (const [t, name, area, topic, rule] of [
@@ -193,13 +202,161 @@ try {
     );
     assert.equal((await t.tool('list_workspace')).workspace.name, name);
   }
+  browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
+  const tab = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  tab.on('pageerror', (err) => errors.push(err.message));
+  tab.setDefaultTimeout(3500);
+  await tab.goto('https://127.0.0.1:' + env.PI_COMPANION_PORT);
+  await tab.fill('#pin', firstPin.message.match(/PIN: (\d{10})/)[1]);
+  await tab.getByRole('button', { name: 'Pair this tab' }).click();
+  await tab.locator('.session').first().click();
+  const draft = tab.locator('#composer textarea');
+  await draft.fill('Keep this thought');
+  const route = tab.url();
+  const homes = tab.locator('.surface-rail-home');
+  const other = homes.filter({ hasText: 'Creative' });
+  const otherHeading = other.locator('summary').first();
+  await otherHeading.waitFor();
+  if (!(await other.evaluate((el) => el.open))) await otherHeading.click();
+  await other.locator('.surface-rail-session').waitFor();
+  await other.getByText('Principles', { exact: true }).click();
+  const panes = tab.locator('.surface-pane:visible');
+  await panes.first().getByText('Start with a secret.').waitFor();
+  assert.equal(await panes.count(), 1);
+  await panes.first().locator('.compare-trigger').click();
+  const picker = panes.first().locator('.page-picker');
+  await picker.getByText('Engineering', { exact: true }).click();
+  await picker.getByText('Principles', { exact: true }).click();
+  assert.equal(await panes.count(), 2);
+  await panes.last().getByText('Check the live entry point.').waitFor();
+  assert.equal(tab.url(), route);
+  assert.equal(await draft.inputValue(), 'Keep this thought');
+  await tab.setViewportSize({ width: 390, height: 844 });
+  await tab.locator('#workspaceRailTrigger').click();
+  await other.getByText('Principles', { exact: true }).click();
+  await tab.locator('.surface-back:visible').click();
+  assert.equal(await draft.inputValue(), 'Keep this thought');
+  assert.equal(tab.url(), route);
+  assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await tab.setViewportSize({ width: 1440, height: 900 });
+  const builder = terminal();
+  builder.rename('Prototype Builder');
+  await builder.command('/join');
+  await builder.notice(/Joined Companion dashboard/);
+  await builder.command('/workspace join Creative');
+  await builder.notice(/Workspace joined: Creative/);
+  const discussions = other.locator('.surface-rail-session');
+  await discussions.nth(1).waitFor();
+  assert.equal(await homes.count(), 2);
+  assert.equal(await discussions.count(), 2);
+  const switchTo = async (name) => {
+    const row = discussions.filter({ hasText: name });
+    await row.click();
+    await tab.locator('#title').filter({ hasText: name }).waitFor();
+  };
+  await switchTo('Creative direction');
+  await draft.fill('Think about the whole story');
+  await other.getByText('Principles', { exact: true }).click();
+  await panes.first().getByText('Start with a secret.').waitFor();
+  await tab.locator('#chatScroll main article').first().waitFor();
+  const chat = tab.locator('#chatScroll');
+  await chat.evaluate((el) => (el.scrollTop = 1100));
+  await tab.waitForTimeout(80);
+  const savedTop = await chat.evaluate((el) => el.scrollTop);
+  assert(savedTop > 900);
+  await tab.evaluate(() => {
+    window.mark = captureReadingAnchor(chatScroll);
+  });
+  await tab.locator('#openArtifact').click();
+  await tab.locator('#backChat').waitFor();
+  const drift = await tab.evaluate(() => mark.range.getBoundingClientRect().top - mark.top);
+  await tab.locator('#backChat').click();
+  await panes.first().getByText('Start with a secret.').waitFor();
+  console.log('Same-conversation Page detour: text drift', drift);
+  await chat.evaluate((el) => (el.scrollTop = 1100));
+  await switchTo('Prototype Builder');
+  assert.equal(await draft.inputValue(), '');
+  assert.equal(await panes.count(), 0);
+  await draft.fill('Try a larger cast');
+  await other.getByText('Field guides', { exact: true }).click();
+  await other.getByText('Characters', { exact: true }).click();
+  await panes.first().getByText('The guide body').waitFor();
+  await switchTo('Creative direction');
+  assert.equal(await draft.inputValue(), 'Think about the whole story');
+  await panes.first().getByText('Start with a secret.').waitFor();
+  await tab.waitForTimeout(150);
+  const restoredTop = await chat.evaluate((el) => el.scrollTop);
+  assert(Math.abs(restoredTop - savedTop) < 3, `split chat restored ${restoredTop} instead of ${savedTop}`);
+  await switchTo('Prototype Builder');
+  assert.equal(await draft.inputValue(), 'Try a larger cast');
+  await panes.first().getByText('The guide body').waitFor();
+  const shared = await builder.tool('list_workspace');
+  assert.equal(shared.workspace.name, 'Creative');
+  assert.equal(shared.items[0].title, 'Principles');
+  const { id: experiment } = await builder.tool('create_workspace_page', {
+    kind: 'page',
+    title: 'Experiment',
+    summary: 'Compare two casts',
+    markdown: 'First pass',
+  });
+  const source = await b.tool('read_workspace', { id: experiment, view: 'full' });
+  assert.equal(source.markdown, 'First pass');
+  await b.tool('update_workspace_page', {
+    id: experiment,
+    base: source.base,
+    markdown: 'Try ten characters',
+  });
+  await switchTo('Creative direction');
+  await other.getByText('Characters', { exact: true }).click();
+  await panes.first().getByText('The guide body').waitFor();
+  const original = await builder.tool('read_workspace', { id: shared.items[0].id });
+  await builder.tool('update_workspace_page', {
+    id: original.id,
+    base: original.base,
+    summary: 'Updated by another writer',
+  });
+  await switchTo('Prototype Builder');
+  await other.getByText('Principles', { exact: true }).click();
+  await panes.first().getByText('Updated by another writer').waitFor();
+  await b.tool('update_workspace_page', {
+    id: original.id,
+    base: (await b.tool('read_workspace', { id: original.id })).base,
+    summary: 'Updated while open',
+  });
+  await other.getByText('Principles', { exact: true }).click();
+  await panes.first().getByText('Updated while open').waitFor();
+  assert(Math.abs(drift) < 3, `Text moved ${drift}px while opening the session Page`);
+  await switchTo('Creative direction');
+  await builder.command('/remote disconnect');
+  const builderAgain = terminal(await builder.stopForResume());
+  await builderAgain.command('/join');
+  await builderAgain.notice(/Joined Companion dashboard/);
+  await discussions.nth(1).waitFor();
+  assert.equal(await draft.inputValue(), 'Think about the whole story');
+  await b.command('/remote disconnect');
+  const pass = await builderAgain.tool('read_workspace', { id: experiment, view: 'full' });
+  assert.equal(pass.markdown, 'Try ten characters');
+  await builderAgain.tool('update_workspace_page', {
+    id: experiment,
+    base: pass.base,
+    markdown: 'Second pass',
+  });
+  // Keep this peer connected during the unrelated writer’s restart: the on-demand hub exits on last disconnect.
+  console.log('PASS two conversations: independent drafts, shared edits, writer resume and original offline');
+  assert.deepEqual(errors, []);
+  await browser.close();
+  browser = null;
+  console.log(
+    'PASS real conversation, two bound workspaces, desktop comparison, mobile return and preserved draft',
+  );
   await a.command('/remote disconnect');
   const resumed = terminal(await a.stopForResume());
   await resumed.command('/join');
   await resumed.notice(/Joined Companion dashboard/);
   assert.equal((await resumed.tool('list_workspace')).workspace.name, 'Engineering');
   console.log('PASS real Pi: consent, independent writes, section updates and fresh process resume');
-  await b.command('/remote disconnect');
+  await builderAgain.command('/remote disconnect');
   await resumed.command('/remote shutdown');
   await wait(() => !existsSync(root + '/pi-companion/hub.sock'), 'shutdown');
   for (const c of children)

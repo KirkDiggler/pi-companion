@@ -47,4 +47,4 @@ replacing=true
 mv "$stage/package" "$base/app"
 pi install "$base/app"
 replacing=false
-echo 'Pi Companion installed. In an idle Pi session: /reload then /remote status.'
+echo 'Pi Companion installed. Restart idle Pi processes, resume with pi -r and check /remote version and /remote status.'

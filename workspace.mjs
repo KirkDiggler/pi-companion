@@ -236,6 +236,28 @@ function replaceSection(text, index, replacement) {
     throw new WorkspaceError('Replacement changes a section boundary');
   return nextText;
 }
+// Keep the original session field readable without migrating existing registries.
+const binding = (entries, key) =>
+  entries.find((entry) => entry.session === key || entry.writers?.includes(key));
+const boundMessage = 'This conversation is already linked to a workspace. Use a different Pi conversation.';
+async function joinWorkspaceImpl(session, name) {
+  const key = sessionKey(session),
+    reg = registry();
+  name = label(name, 100);
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const { revision, data } = await snapshot(reg, []);
+    const existing = binding(data, key);
+    if (existing && existing.name !== name) throw new WorkspaceError(boundMessage);
+    const target = data.find((entry) => entry.name === name);
+    if (!target) throw new WorkspaceError('Workspace not found. Check the exact name.');
+    const result = { workspace: { id: target.id, name: target.name } };
+    if (existing) return result;
+    target.writers = [...(target.writers ?? []), key];
+    // A competing create or join invalidates both checks. Re-read before retrying.
+    if (await commit(reg, revision, data)) return result;
+  }
+  throw new WorkspaceError('Workspace registry busy; retry');
+}
 async function createWorkspaceImpl(session, name) {
   const key = sessionKey(session);
   name = label(name, 100);
@@ -253,8 +275,9 @@ async function createWorkspaceImpl(session, name) {
     if (!(await commit(dir, '', initial))) throw new WorkspaceError('Workspace creation failed');
     for (let attempt = 0; attempt < 50; attempt++) {
       const { revision, data } = await snapshot(reg, []);
-      if (data.some((v) => v.session === key || v.name === name))
-        throw new WorkspaceError('Session or workspace name already bound');
+      if (binding(data, key)) throw new WorkspaceError(boundMessage);
+      if (data.some((v) => v.name === name))
+        throw new WorkspaceError('Workspace name already exists. To share it, use /workspace join <name>.');
       if (await commit(reg, revision, [...data, { id, name, session: key }]))
         return { workspace: { id, name } };
     }
@@ -273,10 +296,14 @@ async function createWorkspaceImpl(session, name) {
     throw e;
   }
 }
+// Only the saved workspace ID may accompany a live browser roster row.
+export async function linkedWorkspaceId(session) {
+  return (await forSession(session)).id;
+}
 async function forSession(session) {
   const key = sessionKey(session),
     { data } = await snapshot(registry(), []);
-  const found = data.find((v) => v.session === key);
+  const found = binding(data, key);
   if (!found) throw new WorkspaceError('No workspace bound to this session');
   return { id: found.id, name: found.name };
 }
@@ -362,6 +389,7 @@ async function safe(call) {
   }
 }
 export const createWorkspace = (session, name) => safe(() => createWorkspaceImpl(session, name));
+export const joinWorkspace = (session, name) => safe(() => joinWorkspaceImpl(session, name));
 export const workspaceTool = (session, operation, args) =>
   safe(() => workspaceToolImpl(session, operation, args));
 export const browseWorkspace = (args) => safe(() => browseWorkspaceImpl(args));

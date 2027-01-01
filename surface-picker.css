@@ -1,0 +1,154 @@
+.surface-pane {
+  position: relative;
+  container-type: inline-size;
+}
+.picker-row {
+  display: flex;
+  padding: 7px 14px;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--edge);
+  background: #11232a;
+}
+.picker-row button {
+  color: var(--mint);
+  background: #20373d;
+  padding: 7px 12px;
+}
+.picker-row .compare-trigger {
+  margin-left: auto;
+}
+.page-picker {
+  position: absolute;
+  top: 105px;
+  left: 10px;
+  right: 10px;
+  z-index: 8;
+  max-height: calc(100% - 115px);
+  overflow: auto;
+  border-radius: 14px;
+  border: 1px solid #46706b;
+  background: #13262d;
+  box-shadow: 0 16px 36px #0009;
+  padding: 9px 15px;
+}
+.picker-heading,
+.picker-home,
+.pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.picker-heading {
+  justify-content: space-between;
+  margin-bottom: 5px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.picker-row .picker-home {
+  width: 100%;
+  font-weight: 650;
+  background: #1b333a;
+  border: 0;
+  text-align: left;
+  margin: 4px 0;
+  font-size: 14px;
+}
+.pills {
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.pills button,
+.surface-actions button {
+  border-radius: 30px;
+  border: 1px solid #395561;
+  font-size: 13px;
+  font-weight: 500;
+  color: #deeeee;
+}
+.pills .pill-folder {
+  color: #ffd799;
+}
+.pills button.here,
+.pills button:hover,
+.pills button:focus-visible,
+.surface-actions button:hover {
+  background: #80e1cc;
+  color: #0b2926;
+}
+.pill-hint {
+  min-height: 48px;
+  border-top: 1px solid #33545b;
+  margin-top: 10px;
+  padding: 10px 2px 3px;
+  color: #c3dadd;
+  font-size: 14px;
+}
+.surface-actions {
+  position: sticky;
+  top: -18px;
+  padding: 10px 0;
+  background: #112129;
+  z-index: 1;
+}
+.surface-markdown {
+  background: none;
+  padding: 0;
+  font: 16px/1.6 system-ui;
+  overflow: visible;
+}
+.surface-markdown h2 {
+  color: var(--mint);
+  font-size: 19px;
+  margin: 18px 0 6px;
+}
+.surface-body .surface-eyebrow,
+.surface-body > h2 {
+  display: none;
+}
+.surface-body .surface-summary {
+  font-size: 18px;
+  font-weight: 580;
+}
+.surface-bar .surface-heading {
+  flex: 1;
+}
+.surface-controls button {
+  padding: 5px 7px;
+}
+.surface-pane .surface-body {
+  padding: 18px 22px;
+}
+.surface-heading strong {
+  font-size: 18px;
+}
+.surface-meter {
+  display: none;
+}
+@container (max-width:460px) {
+  .surface-bar {
+    flex-wrap: wrap;
+  }
+  .surface-controls {
+    gap: 1px;
+  }
+  .page-picker {
+    top: 115px;
+    max-height: calc(100% - 120px);
+  }
+  .surface-controls button {
+    font-size: 11px;
+    padding: 5px;
+  }
+  .surface-body .surface-summary {
+    font-size: 16px;
+  }
+}
+@media (max-width: 1099px) {
+  .compare-trigger {
+    display: none;
+  }
+  .page-picker {
+    max-height: 67dvh;
+  }
+}

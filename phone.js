@@ -164,7 +164,7 @@ function displayLines(snapshot) {
   return snapshot
     .slice(0, 9) // Eight configured sources plus the built-in event observer.
     .filter((row) => caption(row?.title))
-    .map(({ title, state, metrics, rows }) => {
+    .map(({ title, state, metrics, rows, info }) => {
       if (
         state !== 'live' ||
         !Array.isArray(metrics) ||
@@ -193,13 +193,14 @@ function displayLines(snapshot) {
                 Number.isSafeInteger(r.slot) &&
                 Array.isArray(r.fields) &&
                 r.fields.length <= 6 &&
-                r.fields.every((f) => typeof f === 'string' && /^[A-Za-z0-9, -]{1,48}$/.test(f)),
+                r.fields.every((f) => typeof f === 'string' && /^[A-Za-z0-9., -]{1,48}$/.test(f)),
             )
         : [];
       return {
         title,
         metrics,
         records,
+        info,
         tone,
         summary: `${title}: ` + publicCounts.map((m) => `${m.value} ${m.label}`).join(' · '),
       };
@@ -356,13 +357,14 @@ function paintActivity() {
   const focused = details.contains(document.activeElement)
     ? document.activeElement.closest('details')?.dataset.key
     : null;
-  const nodes = displays.map(({ title, metrics, records = [], summary, tone }) => {
+  const nodes = displays.map(({ title, metrics, records = [], summary, tone, info }) => {
     const line = document.createElement(records.length ? 'summary' : 'div');
     line.className = 'signal-row';
     const name = document.createElement('strong');
     name.className = 'signal ' + tone;
     name.textContent = metrics.length ? title : summary;
     line.append(name);
+    if (typeof info === 'string' && info) line.append(briefTrigger({name:title,info}));
     for (const metric of metrics) {
       const item = document.createElement('span');
       item.textContent = `${metric.value} ${metric.label}`;

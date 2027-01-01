@@ -8,9 +8,83 @@ const ROLES = new Map([
   ['reviewer', 'Reviewer'],
 ]);
 
+// A caller must explicitly mark the label. Never use task, goal, finalOutput, paths or tool arguments as display text.
+function publicBrief(value) {
+  if (
+    typeof value !== 'string' ||
+    value.length > 80 ||
+    !/^Public: [A-Za-z0-9][A-Za-z0-9 .,?()'-]*(?: \| [A-Za-z0-9 .,?()'-]+)?$/.test(value)
+  )
+    return;
+  const [purpose, info] = value.slice(8).split(' | ');
+  return { purpose, ...(info ? { info } : {}) };
+}
+function usageFields(row, durationMs) {
+  const out = [];
+  const model =
+    typeof row.model === 'string' &&
+    /^(?:openai-codex\/)?gpt-(\d+(?:\.\d+)?)-(luna|terra|sol|astra)$/.exec(row.model);
+  if (model) out.push(`${model[2][0].toUpperCase() + model[2].slice(1)} ${model[1]}`);
+  else if (row.model === 'zai/glm-5.4' || row.model === 'glm-5.4') out.push('GLM 5.4');
+  if (Number.isFinite(durationMs) && durationMs >= 0 && durationMs < 1e10)
+    out.push(`${Math.round(durationMs / 1000)}s`);
+  for (const [key, label] of [
+    ['turns', 'turns'],
+    ['input', 'input'],
+    ['output', 'output'],
+    ['cacheRead', 'cache read'],
+  ]) {
+    const n = row.usage?.[key];
+    if (Number.isSafeInteger(n) && n >= 0)
+      out.push(`${n.toLocaleString('en-US')} ${key === 'turns' && n === 1 ? 'turn' : label}`);
+  }
+  return out;
+}
+
 /** Observe pi-subagents async events for one exact session. Returns an unsubscribe function. */
 export function observeJobs(events, owner, change) {
-  const jobs = new Map();
+  const jobs = new Map(),
+    calls = new Map();
+  function tool(ev) {
+    if (!active || !validOwner || ev.toolName !== 'subagent' || !ev.toolCallId) return;
+    if (ev.type === 'tool_execution_start') {
+      if (calls.size >= 32) return;
+      const args = ev.args ?? {};
+      const list = Array.isArray(args.tasks) ? args.tasks.slice(0, MAX_ROWS) : [args];
+      const labels = new Map();
+      for (const item of list) {
+        const label = item?.label,
+          brief = publicBrief(label);
+        if (brief) labels.set(label, brief);
+      }
+      calls.set(ev.toolCallId, labels);
+      return;
+    }
+    if (ev.type !== 'tool_execution_end' || !calls.has(ev.toolCallId)) return;
+    const labels = calls.get(ev.toolCallId);
+    calls.delete(ev.toolCallId);
+    const data = ev.result?.details,
+      trace = data?.workflow?.trace;
+    if (!Array.isArray(data?.results) || data.results.length > MAX_JOBS) return;
+    const mapped = new Map();
+    for (const result of data.results) {
+      const id = result?.runId;
+      if (jobs.has(id)) mapped.set(id, mapped.has(id) ? null : result);
+    }
+    let changed = false;
+    for (const [id, result] of mapped) {
+      if (!result) continue;
+      const job = jobs.get(id);
+      const matches =
+        Array.isArray(trace) && trace.length <= 1024 ? trace.filter((t) => t?.runId === id) : [];
+      const detail = matches.length === 1 ? matches[0] : undefined;
+      const brief = labels.get(detail?.label);
+      if (brief) job.brief = brief;
+      job.usage = usageFields(result, detail?.durationMs);
+      changed = true;
+    }
+    if (changed) publish();
+  }
   const validOwner = typeof owner === 'string' && owner.length > 0;
   let overflow = false;
   let active = true;
@@ -36,8 +110,10 @@ export function observeJobs(events, owner, change) {
           slot,
           name: job.name,
           state: job.ended ? (job.failed ? 'Failed' : 'Ended') : 'Pending',
-          fields: [`Job ${slot}`, job.started ? 'Start seen' : 'Start not seen'],
-          info: 'Only events seen since this session connected. Pending means no end was seen; starts and finishes can be missed. One job may contain multiple workers.',
+          ...(job.brief ?? (job.usage?.length ? { purpose: `Job ${slot}` } : {})),
+          fields: job.usage?.length
+            ? job.usage
+            : [`Job ${slot}`, job.started ? 'Start seen' : 'Start not seen'],
           done: job.ended,
           warning: job.failed || !job.started,
         });
@@ -46,10 +122,18 @@ export function observeJobs(events, owner, change) {
     const metrics = [];
     if (pending) metrics.push({ label: 'pending', value: pending, tone: 'busy' });
     metrics.push({ label: 'ended', value: ended, tone: 'plain' });
+    const failed = visible.filter((j) => j.failed).length;
+    if (failed) metrics.push({ label: 'failed', value: failed, tone: 'warn' });
     if (unmatched) metrics.push({ label: 'unmatched', value: unmatched, tone: 'plain' });
     // This is a flag, not a count: after saturation discarded IDs cannot be deduplicated.
     if (overflow) metrics.push({ label: 'overflow', value: 1, tone: 'plain' });
-    change({ title: 'Observed jobs', state: 'live', metrics, rows });
+    change({
+      title: 'Observed jobs',
+      info: 'Only events seen since this session connected. Pending means no end was seen; starts and finishes can be missed. One job may contain multiple workers.',
+      state: 'live',
+      metrics,
+      rows,
+    });
   }
 
   function markOverflow() {
@@ -82,6 +166,8 @@ export function observeJobs(events, owner, change) {
       if (job.started) return;
       job.started = true;
       job.name = ROLES.get(payload.agent) ?? 'Job';
+      const candidates = [...calls.values()].filter((labels) => labels.has(payload.description));
+      if (candidates.length === 1) job.brief = candidates[0].get(payload.description);
     } else {
       if (job.ended) return;
       job.ended = true;
@@ -99,14 +185,16 @@ export function observeJobs(events, owner, change) {
     unsubscribeStart();
     throw error;
   }
-  return () => {
+  function stop() {
     if (!active) return;
     active = false;
     jobs.clear();
+    calls.clear();
     try {
       unsubscribeStart();
     } finally {
       unsubscribeComplete();
     }
-  };
+  }
+  return Object.assign(stop, { tool });
 }

@@ -17,6 +17,73 @@ function harness(owner = 'owner') {
 }
 const metric = (row, label) => row.metrics.find((item) => item.label === label)?.value;
 
+test('uses explicit public labels and joins out-of-order terminal metadata by identity only', () => {
+  const h = harness();
+  const labels = ['Public: Check Pi usage | Identify per-call counts', 'Public: Check grouping'];
+  h.cleanup.tool({
+    type: 'tool_execution_start',
+    toolName: 'subagent',
+    toolCallId: 'pair',
+    args: { tasks: labels.map((label) => ({ label })) },
+  });
+  const start = (id, description) =>
+    h.emit('started', { sessionId: 'owner', id, agent: 'scout', description, task: 'PRIVATE' });
+  start('first', labels[0]);
+  start('second', labels[1]);
+  start('third', 'Public: PRIVATE');
+  assert.equal(h.changes.at(-1).rows[0].purpose, 'Check Pi usage');
+  assert.equal(h.changes.at(-1).rows[0].info, 'Identify per-call counts');
+  for (const id of ['second', 'first'])
+    h.emit('complete', { sessionId: 'owner', id, success: id === 'first' });
+  const results = [
+    {
+      runId: 'first',
+      model: 'openai-codex/gpt-5.6-luna',
+      usage: { input: 6740, output: 2093, cacheRead: 26458, turns: 6 },
+      finalOutput: 'PRIVATE',
+    },
+    { runId: 'second', usage: { input: 3195, output: 495, turns: 2 } },
+  ];
+  const trace = [
+    { runId: 'second', durationMs: 12553, label: labels[1] },
+    { runId: 'first', durationMs: 43633, label: labels[0] },
+  ];
+  h.cleanup.tool({
+    type: 'tool_execution_end',
+    toolName: 'subagent',
+    toolCallId: 'pair',
+    result: { details: { results, workflow: { trace } } },
+  });
+  const snap = h.changes.at(-1),
+    first = snap.rows.find((r) => r.slot === 1),
+    second = snap.rows.find((r) => r.slot === 2);
+  assert.deepEqual(first.fields, [
+    'Luna 5.6',
+    '44s',
+    '6 turns',
+    '6,740 input',
+    '2,093 output',
+    '26,458 cache read',
+  ]);
+  assert.deepEqual(second.fields, ['13s', '2 turns', '3,195 input', '495 output']);
+  assert.equal(metric(snap, 'failed'), 1);
+  assert.doesNotMatch(JSON.stringify(h.changes), /PRIVATE|runId|first|second|third/);
+});
+
+test('no matching result is better than borrowing another job’s data', () => {
+  const h = harness();
+  const ev = { toolName: 'subagent', toolCallId: 'call' };
+  h.cleanup.tool({ ...ev, type: 'tool_execution_start', args: { label: 'Private title' } });
+  h.emit('started', { sessionId: 'owner', id: 'job', description: 'Private title' });
+  const result = { runId: 'job', usage: { input: 555 }, model: 'Private model' };
+  h.cleanup.tool({
+    ...ev,
+    type: 'tool_execution_end',
+    result: { details: { results: [result, result, { ...result, runId: 'not ours' }] } },
+  });
+  assert.doesNotMatch(JSON.stringify(h.changes), /Private|555/);
+});
+
 test('observes matching events and produces only safe display data', () => {
   const h = harness();
   h.emit('started', { sessionId: 'other', id: 'secret-id', agent: 'worker' });
@@ -24,6 +91,7 @@ test('observes matching events and produces only safe display data', () => {
   h.emit('started', { sessionId: 'owner', id: 'secret-id', agent: 'worker', mode: '/secret/path' });
   assert.deepEqual(h.changes.at(-1), {
     title: 'Observed jobs',
+    info: 'Only events seen since this session connected. Pending means no end was seen; starts and finishes can be missed. One job may contain multiple workers.',
     state: 'live',
     metrics: [
       { label: 'pending', value: 1, tone: 'busy' },
@@ -35,7 +103,7 @@ test('observes matching events and produces only safe display data', () => {
         name: 'Worker',
         state: 'Pending',
         fields: ['Job 1', 'Start seen'],
-        info: 'Only events seen since this session connected. Pending means no end was seen; starts and finishes can be missed. One job may contain multiple workers.',
+
         done: false,
         warning: false,
       },

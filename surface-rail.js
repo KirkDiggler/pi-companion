@@ -191,7 +191,7 @@
     root.replaceChildren();
     const show = enabled && (homesError || homes !== null || homesPending);
     root.hidden = !show;
-    trigger.hidden = !show || homes?.length === 0;
+    trigger.hidden = !show; // Refresh must remain reachable when the first workspace is created.
     for (const row of rows.children) row.classList.remove('surface-rail-grouped');
     if (!show) {
       if (drawer) close();

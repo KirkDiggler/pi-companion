@@ -38,8 +38,8 @@ try {
   await page.locator('.surface-markdown h1').waitFor();
   assert.deepEqual(
     await page.evaluate(() => calls[0]),
-    { workspace: 'w', id: 'a', view: 'full', revision: 'r1' },
-    'direct bounded revision-pinned read',
+    { workspace: 'w', id: 'a', view: 'full' },
+    'direct read starts a new snapshot even when the rail is cached',
   );
   assert.equal(await page.locator('.surface-pane:visible').count(), 1, 'single tall reference');
   assert.equal(
@@ -179,13 +179,20 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(100);
   await open(alpha);
+  const mobileBody = page.locator('.surface-pane:visible .surface-body');
+  await mobileBody.locator('.surface-markdown').waitFor();
+  await mobileBody.evaluate((el) => (el.scrollTop = 240));
+  await page.waitForFunction(
+    () => document.querySelector('.surface-pane:not([hidden]) .surface-body').scrollTop === 240,
+  );
   await page.getByRole('button', { name: 'Back to draft' }).click();
   assert(await page.locator('textarea').isVisible());
   await open(alpha);
+  assert.equal(await mobileBody.evaluate((el) => el.scrollTop), 240, 'mobile reading position');
   await page.keyboard.press('Escape');
   assert(await page.locator('textarea').isVisible());
   console.log(
-    'panes walk passed: direct pinned reads, safe markdown, heading jumps, hover and directory picker, comparison, paging, grips, conversation memory, stale replies, roster removal, disconnect and mobile',
+    'panes walk passed: direct reads and pinned continuations, safe markdown, heading jumps, hover and directory picker, comparison, paging, grips, conversation memory, stale replies, roster removal, disconnect and mobile',
   );
 } finally {
   await browser.close();

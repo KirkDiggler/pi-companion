@@ -109,6 +109,9 @@ try {
     document.querySelector('#workspaceRailRefresh').click();
   });
   await page.getByText('No saved workspaces yet.').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.locator('#workspaceRailTrigger').isVisible(), 'mobile can refresh an empty listing');
+  await page.setViewportSize({ width: 1300, height: 800 });
   assert.equal(await page.locator('#railRows [data-id=b]').isVisible(), true);
   await page.evaluate(() => {
     window.empty = false;

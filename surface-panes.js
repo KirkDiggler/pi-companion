@@ -138,13 +138,29 @@
       const shown = sameRoute();
       toolbar.hidden = !shown;
       const opened = shown && (mobile() ? mobileSlot >= 0 : layout > 1);
+      // Removing the overlay changes the scroll range immediately on mobile.
+      for (const slot of slots) {
+        const body = slot.node.querySelector('.surface-body');
+        if (
+          body &&
+          slot.data &&
+          !slot.node.hidden &&
+          !slot.data.loading &&
+          slot.node.dataset.item === slot.data.item.id
+        )
+          slot.data.top = body.scrollTop;
+      }
       workarea.classList.toggle('surface-open', opened);
       resizeColumns();
       workarea.dataset.surfaceLayout = String(layout);
       workarea.classList.toggle('surface-focus', opened && !mobile() && focus >= 0);
       slots.forEach((slot, i) => {
-        slot.node.hidden =
+        const hidden =
           !opened || (mobile() ? i !== mobileSlot : i >= layout - 1 || (focus >= 0 && focus !== i));
+        const body = slot.node.querySelector('.surface-body');
+        const revealing = slot.node.hidden && !hidden;
+        slot.node.hidden = hidden;
+        if (revealing && body && slot.data) body.scrollTop = slot.data.top ?? 0;
         slot.node.classList.toggle('surface-selected', target === i);
         slot.node.classList.toggle('surface-focused', focus === i);
         if (mobile() && opened && i === mobileSlot) {
@@ -195,7 +211,10 @@
     const restoreFocus = node.contains(document.activeElement);
     const previous = node.querySelector('.surface-body');
     const scroll =
-      state && node.dataset.item === state.item.id && node.dataset.workspace === state.workspace
+      !node.hidden &&
+      state &&
+      node.dataset.item === state.item.id &&
+      node.dataset.workspace === state.workspace
         ? previous?.scrollTop
         : undefined;
     node.dataset.item = state?.item.id || '';
@@ -309,7 +328,7 @@
     if (restoreFocus) body.focus({ preventScroll: true });
     if (!state.loading) body.scrollTop = scroll ?? state.top ?? 0;
     body.addEventListener('scroll', () => {
-      if (body.isConnected && !state.loading) state.top = body.scrollTop;
+      if (body.isConnected && !node.hidden && !state.loading) state.top = body.scrollTop;
     });
   }
   function select(i) {
@@ -367,7 +386,9 @@
     const args = { workspace: state.workspace, id: state.item.id, view };
     if (offset !== undefined) args.offset = offset;
     if (index !== undefined) args.index = index;
-    if (state.revision !== undefined) args.revision = state.revision;
+    // A directory listing may be older than a writer's last edit. Start a fresh
+    // snapshot by stable ID; pin only continuations to the first response.
+    if (offset !== undefined && state.revision !== undefined) args.revision = state.revision;
     try {
       const result = await window.readSaved(args);
       if (
@@ -380,6 +401,10 @@
         return;
       state.loading = false;
       delete state.pending;
+      if (result.id === state.item.id) {
+        const { title, summary, characters, children } = result;
+        state.item = { ...state.item, title, summary, characters, children };
+      }
       state.result = result;
       // Remember actual boundaries: Unicode can shorten a chunk by one unit.
       state.previous =
@@ -417,7 +442,9 @@
         slot.data
           ? {
               ...slot.data,
-              top: slot.node.querySelector('.surface-body')?.scrollTop ?? slot.data.top ?? 0,
+              top: slot.node.hidden
+                ? slot.data.top
+                : slot.node.querySelector('.surface-body')?.scrollTop ?? slot.data.top ?? 0,
               result: slot.data.loading ? null : slot.data.result,
               loading: false,
             }
@@ -509,8 +536,8 @@
     if (i >= layout - 1) layout = i + 2;
     focus = -1;
     if (mobile()) mobileSlot = i;
-    slots.forEach((_, n) => paintSlot(n));
     paintLayout();
+    slots.forEach((_, n) => paintSlot(n));
     if (!slots[i].data.result && !slots[i].data.loading) read(i, 'full');
     if (mobile()) slots[i].node.querySelector('.surface-back')?.focus();
   }

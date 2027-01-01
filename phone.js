@@ -1181,6 +1181,8 @@ function navigate() {
     $('#notice').textContent = 'Session disconnected. Choose another session.';
   } else if (next) $('#notice').textContent = '';
   const changed = active !== next;
+  // Save the offset in the split that will be restored, before clear() reflows it.
+  const surfaceTop = changed && splitView() && !artifactOpen && chatVisible() ? chatTop() : undefined;
   if (changed || section) window.workspaceSurface?.clear();
   restoreWorkspace?.disconnect();
   restoreWorkspace = undefined;
@@ -1192,7 +1194,7 @@ function navigate() {
     if (artifactOpen) previous.workspacePosition = splitView() ? $('#workspace').scrollTop : scrollY;
   }
   currentRoute = next ? location.hash.slice(1) : '';
-  if (active && chatVisible()) views.get(active).position = chatTop();
+  if (active && chatVisible()) views.get(active).position = surfaceTop ?? chatTop();
   if (changed) {
     if (active && views.has(active)) views.get(active).main = $('main');
     clearImages($('#draft'));

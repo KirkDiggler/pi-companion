@@ -44,7 +44,10 @@ const model = createServer(async (req, res) => {
           },
         ],
       }
-    : { role: 'assistant', content: 'Done' };
+    : {
+        role: 'assistant',
+        content: 'A long wrapping conversation for checking reading positions. '.repeat(60),
+      };
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const choice of [
     { delta, finish_reason: null },
@@ -256,6 +259,12 @@ try {
   await draft.fill('Think about the whole story');
   await other.getByText('Principles', { exact: true }).click();
   await panes.first().getByText('Start with a secret.').waitFor();
+  await tab.locator('#chatScroll main article').first().waitFor();
+  const chat = tab.locator('#chatScroll');
+  await chat.evaluate((el) => (el.scrollTop = 1100));
+  await tab.waitForTimeout(80);
+  const savedTop = await chat.evaluate((el) => el.scrollTop);
+  assert(savedTop > 900);
   await switchTo('Prototype Builder');
   assert.equal(await draft.inputValue(), '');
   assert.equal(await panes.count(), 0);
@@ -266,6 +275,9 @@ try {
   await switchTo('Creative direction');
   assert.equal(await draft.inputValue(), 'Think about the whole story');
   await panes.first().getByText('Start with a secret.').waitFor();
+  await tab.waitForTimeout(150);
+  const restoredTop = await chat.evaluate((el) => el.scrollTop);
+  assert(Math.abs(restoredTop - savedTop) < 3, `split chat restored ${restoredTop} instead of ${savedTop}`);
   await switchTo('Prototype Builder');
   assert.equal(await draft.inputValue(), 'Try a larger cast');
   await panes.first().getByText('The guide body').waitFor();
@@ -286,6 +298,8 @@ try {
     markdown: 'Try ten characters',
   });
   await switchTo('Creative direction');
+  await other.getByText('Characters', { exact: true }).click();
+  await panes.first().getByText('The guide body').waitFor();
   await builder.command('/remote disconnect');
   const builderAgain = terminal(await builder.stopForResume());
   await builderAgain.command('/join');

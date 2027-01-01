@@ -6,7 +6,9 @@ import { linkTool, mapLine, questionType, replyTool, resolveExchange, resolveQue
 import { activity, activityHeadings } from './activity.mjs';
 import { loadActivityTargets } from './activity-targets.mjs';
 import { readFileSync } from 'node:fs';
-import { compose, approvedDisplays } from './status.mjs';
+import { compose } from './status.mjs';
+// A pre-upgrade Pi process can retain both earlier status and activity modules.
+import { approvedDisplays } from './public-config.mjs';
 import { observeJobs } from './observed-jobs.mjs';
 import { Type } from 'typebox';
 import { randomUUID } from 'node:crypto';

@@ -27,6 +27,7 @@
     "status.mjs",
     "observed-jobs.mjs",
     "activity-targets.mjs",
+    "public-config.mjs",
     "hub.mjs",
     "phone.mjs",
     "host.mjs",

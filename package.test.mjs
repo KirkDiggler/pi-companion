@@ -22,6 +22,7 @@ test('the distribution includes the dashboard and relay but no trial state, test
     'lineage.mjs',
     'activity.mjs',
     'activity-targets.mjs',
+    'public-config.mjs',
     'hub.mjs',
     'index.html',
     'diagram.html',

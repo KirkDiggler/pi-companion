@@ -18,6 +18,14 @@ Continue a [Pi](https://pi.dev/) coding session from your phone or another brows
 | Connect over Tailscale while I have access to my terminal | [Quick start](#quick-start), then [Linux Serve](TRAVEL.md#on-demand-access) or [macOS direct HTTPS preview](TRAVEL.md#macos--on-demand-preview) |
 | Return after days away and unlock with a passkey | [Travel Mode](TRAVEL.md#travel-mode) · managed Linux install, **skip the Git install below** |
 
+## Saved workspaces
+
+After connecting a **persistent** Pi session, run `/workspace create My project` in that terminal and confirm. This creates an independent local Git history and links this session once. Use a distinct name. **All paired browsers can read all saved workspaces**, even after the writer disconnects. Use only content suitable for those browsers. Existing session Pages and Maps are separate; nothing is imported. There is no reassignment or deletion interface yet.
+
+Ask Pi to create a directory with a purpose and a Page inside, for example a `Decisions` directory and a `Why we changed the build` Page. While connected, `list_workspace` browses one level, `read_workspace` returns a summary, section list, individual section or full Markdown, `create_workspace_page` creates a directory or Page, and `update_workspace_page` changes the selected node against a read revision. Any intervening workspace change invalidates that revision. Use `next` as the next offset together with the returned `revision`; restart the read on conflict (20 items or 8,000 UTF-16 units). A directory can have its own Markdown overview. Structure is yours to choose.
+
+On the **Sessions** screen choose **Workspaces**. Browsing is read-only and never prompts Pi. The hub must be running: on-demand stops on last disconnect; persistent Travel Mode can serve the reader without a connected terminal. Resume the same Pi session to write again. Directory depth statistics exclude the root; depth over three is counted, not blocked. Reading size is serialized characters returned, not tokens. The initial implementation reads a JSON snapshot per workspace, limited to 64 MiB including metadata; long Markdown is shown in plain-text chunks. Keep the trial small.
+
 ## Quick start
 
 **Before you connect:** Other sessions on this hub can read your current Page and pitch through Pi tools. Their model providers may receive that content. Connect only sessions whose Pages can be shared this way. Disconnecting stops new reads; it does not retract text already returned.

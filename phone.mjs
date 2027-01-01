@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { isIPv4 } from 'node:net';
 import QRCode from 'qrcode';
 import { dashboardPort, socketPath } from './local.mjs';
+import { browseWorkspace } from './workspace.mjs';
 
 function tailnet() {
   let status;
@@ -166,6 +167,8 @@ export function startPhone(
         ],
       ],
       ['/page.js', ['text/javascript; charset=utf-8', 'page.js']],
+      ['/workspace.js', ['text/javascript; charset=utf-8', 'workspace.js']],
+      ['/workspace.css', ['text/css; charset=utf-8', 'workspace.css']],
       ['/map.js', ['text/javascript; charset=utf-8', 'map.js']],
       ['/board.js', ['text/javascript; charset=utf-8', 'board.js']],
       ['/map.css', ['text/css; charset=utf-8', 'map.css']],
@@ -334,6 +337,33 @@ export function startPhone(
         req.method === 'POST' &&
         req.url.match(/^\/passkey\/(register|unlock)\/(begin|finish)$/);
       if (!pairing && ceremony?.[1] !== 'unlock' && !authorized()) return reply(401);
+      if (req.method === 'GET' && (req.url === '/workspaces' || req.url.startsWith('/workspaces?'))) {
+        const query = new URL(req.url, 'https://companion.invalid').searchParams;
+        const args = {};
+        for (const [key, value] of query) {
+          if (!['workspace', 'parent', 'id', 'view', 'offset', 'index', 'revision'].includes(key) ||
+              Object.hasOwn(args, key)) return reply(400, 'Invalid workspace request');
+          if (key === 'offset' || key === 'index') {
+            if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))
+              return reply(400, 'Invalid workspace request');
+            args[key] = Number(value);
+          } else args[key] = value;
+        }
+        if ((!args.workspace && Object.keys(args).length) || (args.id && args.parent))
+          return reply(400, 'Invalid workspace request');
+        Promise.resolve().then(() => browseWorkspace(args)).then((data) => {
+          if (closed || res.destroyed) return;
+          if (!authorized()) return reply(401);
+          // Never expose write revisions through the browser projection.
+          const { base, ...projection } = data;
+          reply(200, JSON.stringify(projection), 'application/json');
+        }).catch(() => {
+          if (closed || res.destroyed || res.writableEnded) return;
+          if (!authorized()) return reply(401);
+          reply(404, 'Workspace unavailable');
+        });
+        return;
+      }
       const photo =
         req.method === 'GET' && req.url.match(/^\/image\/([a-f0-9-]{36})\/([a-f0-9-]{36})$/);
       if (photo) {

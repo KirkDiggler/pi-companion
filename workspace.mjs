@@ -273,6 +273,10 @@ async function createWorkspaceImpl(session, name) {
     throw e;
   }
 }
+// Only the saved workspace ID may accompany a live browser roster row.
+export async function linkedWorkspaceId(session) {
+  return (await forSession(session)).id;
+}
 async function forSession(session) {
   const key = sessionKey(session),
     { data } = await snapshot(registry(), []);

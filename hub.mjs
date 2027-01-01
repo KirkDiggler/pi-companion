@@ -14,7 +14,7 @@ import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
 import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
 import { linkTool, replyTool } from './map-chat.mjs';
-import { createWorkspace, workspaceTool, WorkspaceError } from './workspace.mjs';
+import { createWorkspace, workspaceTool, WorkspaceError, linkedWorkspaceId } from './workspace.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -30,9 +30,10 @@ setInterval(() => board.tick(), 1000).unref();
 const roster = () => ({
   version,
   work: board.list(),
-  sessions: [...sessions.values()].map(({ id, name, state }) => ({
+  sessions: [...sessions.values()].map(({ id, name, state, workspaceId }) => ({
     id,
     name,
+    ...(workspaceId ? {workspaceId} : {}),
     running: state.running,
     waiting: state.waiting,
   })),
@@ -157,6 +158,11 @@ function register(socket, hello) {
     return false;
   });
   sessions.set(id, entry);
+  linkedWorkspaceId(entry.session).then(workspaceId => {
+    if (sessions.get(id) !== entry || entry.workspaceId) return;
+    entry.workspaceId = workspaceId;
+    announce();
+  }).catch(() => {}); // Unbound or unavailable: retain normal session navigation.
   if (!phone) {
     phone = dashboard(socket);
   }
@@ -298,7 +304,13 @@ const server = createServer((socket) => {
       let job;
       if (msg.workspaceCreate && !request && typeof msg.workspaceCreate.name === 'string' &&
           Object.keys(msg.workspaceCreate).length === 1) {
-        job = Promise.resolve().then(() => createWorkspace(entry.session, msg.workspaceCreate.name));
+        job = createWorkspace(entry.session, msg.workspaceCreate.name).then(result => {
+          for (const peer of sessions.values()) {
+            if (peer.session === entry.session) peer.workspaceId = result.workspace.id;
+          }
+          announce();
+          return result;
+        });
       } else if (request && !msg.workspaceCreate && typeof request === 'object' &&
                  validWorkspaceArgs(request.operation, request.args)) {
         job = Promise.resolve().then(() => workspaceTool(entry.session, request.operation, request.args));

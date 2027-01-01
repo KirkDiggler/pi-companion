@@ -636,6 +636,8 @@ function paintRail() {
     row.title = s.name + ' · ' + row.querySelector('small').textContent;
   }
   updateRail();
+  window.workspaceRail?.sync();
+  window.workspaceSurface?.sync();
 }
 function paintRoster() {
   const count = roster.filter((s) => s.waiting).length;
@@ -764,9 +766,32 @@ $('#resetSplit').onclick = () => {
   try { localStorage.removeItem(splitKey); } catch {}
   updateSplit();
 };
-function splitView() { return artifactOpen && wideLayout.matches; }
+function splitView() { return (artifactOpen || workarea.classList.contains('surface-open')) && wideLayout.matches; }
+// Carry the same visible words between the window and the independent chat scroller.
+let surfaceAnchor;
+window.withSurfaceLayout = change => {
+  if (!wideLayout.matches || !active || artifactOpen) return change();
+  if (chatVisible()) {
+    const follow = chatAtBottom();
+    surfaceAnchor = {follow, top:chatTop(), point:follow ? null : captureReadingAnchor(chatScroll)};
+  }
+  change();
+  if (!chatVisible() || !surfaceAnchor) return;
+  const {follow, top, point} = surfaceAnchor;
+  surfaceAnchor = undefined;
+  if (follow) chatBottom();
+  else if (point?.range.startContainer.isConnected) scrollChat(chatTop()+point.range.getBoundingClientRect().top-point.top);
+  else scrollChat(top);
+};
+window.readSaved = async (args = {}) => {
+  const query = new URLSearchParams(args).toString();
+  const res = await fetch('/workspaces' + (query ? '?' + query : ''), {headers:headers()});
+  if (res.status === 401) unpair();
+  if (!res.ok) throw Error('Saved reference unavailable');
+  return res.json();
+};
 function chatVisible() {
-  return !$('#live').hidden && !(splitView() && workarea.classList.contains('focus-workspace'));
+  return !$('#live').hidden && !(splitView() && (workarea.classList.contains('focus-workspace') || workarea.classList.contains('surface-focus')));
 }
 function chatTop() { return splitView() ? chatScroll.scrollTop : scrollY; }
 function chatAtBottom() {
@@ -1052,6 +1077,8 @@ function transcript(data, skipDraft = false) {
 function unpair() {
   dismissBrief();
   connected = false;
+  window.workspaceSurface?.clear();
+  window.workspaceRail?.sync();
   window.syncPeeks?.();
   clearImages();
   sessionStorage.removeItem('access');
@@ -1154,6 +1181,7 @@ function navigate() {
     $('#notice').textContent = 'Session disconnected. Choose another session.';
   } else if (next) $('#notice').textContent = '';
   const changed = active !== next;
+  if (changed || section) window.workspaceSurface?.clear();
   restoreWorkspace?.disconnect();
   restoreWorkspace = undefined;
   if (changed && active && views.has(active)) {

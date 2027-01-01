@@ -164,7 +164,7 @@ try {
   const a = terminal(),
     b = terminal();
   await a.command('/remote connect 127.0.0.1');
-  await a.notice(/PIN: /);
+  const firstPin = await a.notice(/PIN: /);
   await b.command('/join');
   await b.notice(/Joined Companion dashboard/);
   for (const [t, name, area, topic, rule] of [
@@ -193,6 +193,44 @@ try {
     );
     assert.equal((await t.tool('list_workspace')).workspace.name, name);
   }
+  browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome' });
+  const tab = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  tab.on('pageerror', (err) => errors.push(err.message));
+  tab.setDefaultTimeout(3500);
+  await tab.goto('https://127.0.0.1:' + env.PI_COMPANION_PORT);
+  await tab.fill('#pin', firstPin.message.match(/PIN: (\d{10})/)[1]);
+  await tab.getByRole('button', { name: 'Pair this tab' }).click();
+  await tab.locator('.session').first().click();
+  const draft = tab.locator('#composer textarea');
+  await draft.fill('Keep this thought');
+  const route = tab.url();
+  const homes = tab.locator('.surface-rail-home');
+  const other = homes.filter({ hasText: 'Creative' });
+  await other.locator('.surface-rail-session').waitFor();
+  await other.getByText('Principles', { exact: true }).click();
+  await homes.filter({ hasText: 'Engineering' }).getByText('Principles', { exact: true }).click();
+  const panes = tab.locator('.surface-pane:visible');
+  assert.equal(await panes.count(), 2);
+  await panes.first().getByText('Full page').click();
+  await panes.first().getByText('Start with a secret.').waitFor();
+  await panes.last().getByText('Full page').click();
+  await panes.last().getByText('Check the live entry point.').waitFor();
+  assert.equal(tab.url(), route);
+  assert.equal(await draft.inputValue(), 'Keep this thought');
+  await tab.setViewportSize({ width: 390, height: 844 });
+  await tab.locator('#workspaceRailTrigger').click();
+  await other.getByText('Principles', { exact: true }).click();
+  await tab.locator('.surface-back:visible').click();
+  assert.equal(await draft.inputValue(), 'Keep this thought');
+  assert.equal(tab.url(), route);
+  assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+  await browser.close();
+  browser = null;
+  console.log(
+    'PASS real conversation, two bound workspaces, desktop comparison, mobile return and preserved draft',
+  );
   await a.command('/remote disconnect');
   const resumed = terminal(await a.stopForResume());
   await resumed.command('/join');

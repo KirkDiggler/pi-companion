@@ -26,6 +26,12 @@ Ask Pi to create a directory with a purpose and a Page inside, for example a `De
 
 On the **Sessions** screen choose **Workspaces**. Browsing is read-only and never prompts Pi. The hub must be running: on-demand stops on last disconnect; persistent Travel Mode can serve the reader without a connected terminal. Resume the same Pi session to write again. Directory depth statistics exclude the root; depth over three is counted, not blocked. Reading size is serialized characters returned, not tokens. The initial implementation reads a JSON snapshot per workspace, limited to 64 MiB including metadata; long Markdown is shown in plain-text chunks. Keep the trial small.
 
+### Consult a workspace while writing
+
+While connected in a conversation, use the desktop sidebar or the **☰ Workspaces** button on narrow screens. The sidebar groups live conversations by their linked workspace; other sessions remain available. Choose a saved page to open its summary without sending anything to a model or changing the recipient. Directories expand. Use **Refresh** to reload the directory listings and select a page again to reopen a changed snapshot.
+
+Desktop layouts keep one composer: conversation only, two halves, a half with two quarters, or four quarters. **Use this pane** targets the next reference. **Focus reference** enlarges it; Escape restores the layout. On a phone choose **Back to draft**. Changing conversations, opening the session Page or Map, or losing the dashboard connection clears the references. The character counter adds selected summaries and serialized detail reads for this conversation view; it is not a token count or a network meter.
+
 ## Quick start
 
 **Before you connect:** Other sessions on this hub can read your current Page and pitch through Pi tools. Their model providers may receive that content. Connect only sessions whose Pages can be shared this way. Disconnecting stops new reads; it does not retract text already returned.

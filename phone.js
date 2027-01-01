@@ -1183,6 +1183,9 @@ function navigate() {
   const changed = active !== next;
   // Save the offset in the split that will be restored, before clear() reflows it.
   const surfaceTop = changed && splitView() && !artifactOpen && chatVisible() ? chatTop() : undefined;
+  // The same chat wraps at different widths in reference and session Page modes.
+  const detour = !changed && active && splitView() && chatVisible() && !chatAtBottom()
+    ? captureReadingAnchor(chatScroll) : null;
   if (changed || section) window.workspaceSurface?.clear();
   restoreWorkspace?.disconnect();
   restoreWorkspace = undefined;
@@ -1238,6 +1241,7 @@ function navigate() {
   if (active && chatVisible()) {
     resizeDraft();
     scrollChat(views.get(active).position ?? (splitView() ? chatScroll.scrollHeight : document.body.scrollHeight));
+    if (detour && splitView() && restoreReadingAnchor(chatScroll, detour)) views.get(active).position = chatTop();
   }
   if (artifactOpen) {
     workspacePosition = changed ? (views.get(active)?.workspacePosition || 0) : 0;

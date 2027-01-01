@@ -375,14 +375,19 @@
     const slot = slots[i],
       state = slot.data;
     if (!state || !sameRoute()) return;
-    state.top = 0;
+    // Explicit reselection checks for changes. Keep the current chunk and position
+    // visible while revalidating; merely switching conversations never does this.
+    const recheck = view === 'full' && offset === undefined && !!state.result;
+    if (!recheck) state.top = 0;
     const request = ++slot.request,
       started = generation,
       startedRoute = route;
-    state.loading = true;
-    state.pending = { view, offset, index, backwards };
-    state.error = false;
-    paintSlot(i);
+    if (!recheck) {
+      state.loading = true;
+      state.pending = { view, offset, index, backwards };
+      state.error = false;
+      paintSlot(i);
+    }
     const args = { workspace: state.workspace, id: state.item.id, view };
     if (offset !== undefined) args.offset = offset;
     if (index !== undefined) args.index = index;
@@ -401,6 +406,11 @@
         return;
       state.loading = false;
       delete state.pending;
+      if (recheck && result.revision === state.revision) return;
+      if (recheck) {
+        state.top = 0;
+        slot.node.dataset.item = '';
+      }
       if (result.id === state.item.id) {
         const { title, summary, characters, children } = result;
         state.item = { ...state.item, title, summary, characters, children };
@@ -538,7 +548,7 @@
     if (mobile()) mobileSlot = i;
     paintLayout();
     slots.forEach((_, n) => paintSlot(n));
-    if (!slots[i].data.result && !slots[i].data.loading) read(i, 'full');
+    if (!slots[i].data.loading) read(i, 'full');
     if (mobile()) slots[i].node.querySelector('.surface-back')?.focus();
   }
   document.addEventListener('keydown', (event) => {

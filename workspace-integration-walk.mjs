@@ -265,6 +265,16 @@ try {
   await tab.waitForTimeout(80);
   const savedTop = await chat.evaluate((el) => el.scrollTop);
   assert(savedTop > 900);
+  await tab.evaluate(() => {
+    window.mark = captureReadingAnchor(chatScroll);
+  });
+  await tab.locator('#openArtifact').click();
+  await tab.locator('#backChat').waitFor();
+  const drift = await tab.evaluate(() => mark.range.getBoundingClientRect().top - mark.top);
+  await tab.locator('#backChat').click();
+  await panes.first().getByText('Start with a secret.').waitFor();
+  console.log('Same-conversation Page detour: text drift', drift);
+  await chat.evaluate((el) => (el.scrollTop = 1100));
   await switchTo('Prototype Builder');
   assert.equal(await draft.inputValue(), '');
   assert.equal(await panes.count(), 0);
@@ -300,6 +310,24 @@ try {
   await switchTo('Creative direction');
   await other.getByText('Characters', { exact: true }).click();
   await panes.first().getByText('The guide body').waitFor();
+  const original = await builder.tool('read_workspace', { id: shared.items[0].id });
+  await builder.tool('update_workspace_page', {
+    id: original.id,
+    base: original.base,
+    summary: 'Updated by another writer',
+  });
+  await switchTo('Prototype Builder');
+  await other.getByText('Principles', { exact: true }).click();
+  await panes.first().getByText('Updated by another writer').waitFor();
+  await b.tool('update_workspace_page', {
+    id: original.id,
+    base: (await b.tool('read_workspace', { id: original.id })).base,
+    summary: 'Updated while open',
+  });
+  await other.getByText('Principles', { exact: true }).click();
+  await panes.first().getByText('Updated while open').waitFor();
+  assert(Math.abs(drift) < 3, `Text moved ${drift}px while opening the session Page`);
+  await switchTo('Creative direction');
   await builder.command('/remote disconnect');
   const builderAgain = terminal(await builder.stopForResume());
   await builderAgain.command('/join');

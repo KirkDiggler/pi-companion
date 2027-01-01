@@ -4,6 +4,13 @@ This log tracks changes on the public repository’s default branch. Package ver
 
 ## Unreleased
 
+## 0.10.0 · Saved workspaces and conversations · 2027-01-01
+
+- Create a named local workspace with `/workspace create <name>`. Use `/workspace join <name>` in another connected, persistent Pi conversation to share full editing access after terminal confirmation. The original session keeps its binding. Conversations keep separate histories, drafts, Pages and Maps. All paired browsers can read all saved workspaces, including after writers disconnect while the hub is running.
+- Browse saved Pages beside chat. Open a Page directly, use the Pages picker to move between related topics, and choose **+ Peek workspace** for comparison. Resize the sidebar and split. Switching live conversations in one tab restores independent reference views. Narrow screens have a drawer and a return to the draft.
+- Match explicitly public job captions to observed workflows and delayed children. Show available usage from matching results. Detached launches may lack usage. Fix configuration loading across extension upgrades.
+- **Upgrade as a unit:** terminal and hub versions must match. Save drafts, wait for idle sessions and stop the old hub before upgrading. Restart Pi processes and resume existing conversations; `/reload` can retain old modules. Refresh paired browsers. See [upgrade and rollback](README.md#upgrading-to-0100) before linking additional writers.
+
 - Show observed background jobs, independently collapsible status groups, row information and a Current line. Optional extension snapshots support locally approved counters. Lifecycle events alone cannot establish a complete running count.
 
 - Compare read-only Page snapshots with **Peek…** without changing the conversation. Resize, fold or focus a reference while working on a draft.

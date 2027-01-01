@@ -31,7 +31,8 @@
     mobileSlot = -1,
     route = '',
     generation = 0;
-  const eligible = () => connected && !!active && !artifactOpen;
+  const eligible = () =>
+    connected && !!active && !artifactOpen && roster.some((session) => session.id === active);
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -50,12 +51,95 @@
   };
   const mobile = () => !wideLayout.matches;
   const sameRoute = () => eligible() && active === route;
+  // Only retain a reading view for the lifetime of this tab's live conversation.
+  const saved = new Map();
+  let ratio = 50;
+  function divider(label, host, cls, get, set, limits, reset) {
+    const handle = el('div', undefined, 'surface-divider ' + cls);
+    host.append(handle);
+    handle.tabIndex = 0;
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', label);
+    handle.title = label + ' · Drag, use arrow keys or double-click to reset';
+    let drag = null;
+    function update(x) {
+      const [min, max] = limits();
+      change(() => set(Math.max(min, Math.min(x, max))));
+      refresh();
+    }
+    function refresh() {
+      const [min, max] = limits();
+      handle.setAttribute('aria-valuemin', Math.round(min));
+      handle.setAttribute('aria-valuemax', Math.round(max));
+      handle.setAttribute('aria-valuenow', Math.round(get()));
+    }
+    handle.onpointerdown = (event) => {
+      if (event.button !== 0) return;
+      drag = { x: event.clientX, width: get() };
+      handle.setPointerCapture(event.pointerId);
+    };
+    handle.onpointermove = (event) => {
+      if (drag) update(drag.width + event.clientX - drag.x);
+    };
+    handle.onlostpointercapture = () => {
+      drag = null;
+    };
+    handle.ondblclick = () => update(reset());
+    handle.onkeydown = (event) => {
+      const values = { ArrowLeft: get() - 24, ArrowRight: get() + 24, Home: limits()[0], End: limits()[1] };
+      if (Object.hasOwn(values, event.key)) {
+        event.preventDefault();
+        update(values[event.key]);
+      }
+    };
+    refresh();
+    return refresh;
+  }
+  const rail = document.querySelector('#sessionRail');
+  const railState = divider(
+    'Workspace sidebar width',
+    rail,
+    'rail-width',
+    () => rail.offsetWidth,
+    (x) =>
+      document.body.style.setProperty(
+        document.body.classList.contains('rail-compact') ? '--compact-rail' : '--normal-rail',
+        x + 'px',
+      ),
+    () => [155, Math.max(155, Math.min(innerWidth - 750, 430))],
+    () => (document.body.classList.contains('rail-compact') ? 166 : 230),
+  );
+  const available = () => Math.max(1, workarea.clientWidth - 24);
+  const chatState = divider(
+    'Conversation width',
+    workarea,
+    'chat-width',
+    () => document.querySelector('#live').offsetWidth,
+    (x) => {
+      ratio = (x / available()) * 100;
+      resizeColumns();
+    },
+    () => [340, Math.max(340, available() - 340)],
+    () => available() / 2,
+  );
+  function resizeColumns() {
+    const width = available();
+    const pixels = Math.max(340, Math.min(width - 340, (width * ratio) / 100));
+    workarea.style.setProperty('--surface-width', pixels + 'px');
+  }
+  new ResizeObserver(() => {
+    resizeColumns();
+    chatState();
+    railState();
+  }).observe(workarea);
   function paintLayout() {
     change(() => {
       const shown = sameRoute();
       toolbar.hidden = !shown;
       const opened = shown && (mobile() ? mobileSlot >= 0 : layout > 1);
       workarea.classList.toggle('surface-open', opened);
+      resizeColumns();
       workarea.dataset.surfaceLayout = String(layout);
       workarea.classList.toggle('surface-focus', opened && !mobile() && focus >= 0);
       slots.forEach((slot, i) => {
@@ -110,8 +194,13 @@
       state = slot.data;
     const restoreFocus = node.contains(document.activeElement);
     const previous = node.querySelector('.surface-body');
-    const scroll = state && node.dataset.item === state.item.id ? previous?.scrollTop : 0;
+    const scroll =
+      state && node.dataset.item === state.item.id && node.dataset.workspace === state.workspace
+        ? previous?.scrollTop
+        : undefined;
     node.dataset.item = state?.item.id || '';
+    node.dataset.workspace = state?.workspace || '';
+    node.onpointerdown = null;
     node.replaceChildren();
     const bar = el('div', undefined, 'surface-bar');
     if (!state) {
@@ -157,11 +246,6 @@
       ),
     );
     const actions = el('div', undefined, 'surface-actions');
-    actions.append(
-      button('Sections', () => read(i, 'sections')),
-      button('Full page', () => read(i, 'full')),
-    );
-    body.append(actions);
     if (state.loading) body.append(el('p', 'Loading saved work…', 'surface-meta'));
     if (state.error)
       body.append(
@@ -184,6 +268,20 @@
       if (!state.offset && result.next == null) {
         const content = el('div', undefined, 'surface-markdown');
         content.innerHTML = md.render(result.markdown);
+        const heads = [...content.querySelectorAll('h1,h2,h3,h4')];
+        if (heads.length > 1) {
+          for (const heading of heads)
+            actions.append(
+              button(heading.textContent, () => {
+                body.scrollTop +=
+                  heading.getBoundingClientRect().top -
+                  body.getBoundingClientRect().top -
+                  actions.offsetHeight -
+                  12;
+              }),
+            );
+          body.append(actions);
+        }
         body.append(content);
       } else body.append(el('pre', result.markdown));
     }
@@ -195,9 +293,24 @@
       body.append(button('Load more', () => read(i, state.view, result.next, state.index)));
     body.tabIndex = -1;
     body.setAttribute('aria-label', item.title);
-    node.append(bar, body);
+    node.append(bar);
+    window.pagePills?.(node, state, (entry, compare) => {
+      let place = i;
+      if (compare) {
+        place = slots.findIndex((slot, n) => n !== i && !slot.data);
+        if (place < 0) place = (i + 1) % slots.length;
+        focus = -1;
+        layout = Math.max(layout, place + 2);
+      }
+      target = place;
+      open(entry, place);
+    });
+    node.append(body);
     if (restoreFocus) body.focus({ preventScroll: true });
-    if (scroll && !state.loading) body.scrollTop = scroll;
+    if (!state.loading) body.scrollTop = scroll ?? state.top ?? 0;
+    body.addEventListener('scroll', () => {
+      if (body.isConnected && !state.loading) state.top = body.scrollTop;
+    });
   }
   function select(i) {
     target = i;
@@ -211,8 +324,25 @@
     target = i;
     focus = -1;
     if (mobileSlot === i) mobileSlot = -1;
-    if (!slots.some((slot) => slot.data)) layout = 1;
-    paintSlot(i);
+    const left = slots.filter((slot) => slot.data);
+    if (!left.length) layout = 1;
+    else if (left.length === 1) {
+      layout = 2;
+      target = 0;
+      if (!slots[0].data) {
+        const source = left[0];
+        slots[0].request++;
+        slots[0].data = source.data;
+        source.data = null;
+        source.request++;
+        paintSlot(0);
+        if (slots[0].data.loading) {
+          const pending = slots[0].data.pending || { view: 'full' };
+          read(0, pending.view, pending.offset, pending.index, pending.backwards);
+        }
+      }
+    }
+    slots.forEach((_, n) => paintSlot(n));
     paintLayout();
     if (returning) document.querySelector('#composer textarea')?.focus();
   }
@@ -226,10 +356,12 @@
     const slot = slots[i],
       state = slot.data;
     if (!state || !sameRoute()) return;
+    state.top = 0;
     const request = ++slot.request,
       started = generation,
       startedRoute = route;
     state.loading = true;
+    state.pending = { view, offset, index, backwards };
     state.error = false;
     paintSlot(i);
     const args = { workspace: state.workspace, id: state.item.id, view };
@@ -247,6 +379,7 @@
       )
         return;
       state.loading = false;
+      delete state.pending;
       state.result = result;
       // Remember actual boundaries: Unicode can shorten a chunk by one unit.
       state.previous =
@@ -272,18 +405,35 @@
       )
         return;
       state.loading = false;
+      delete state.pending;
       state.error = true;
       state.result = null;
       paintSlot(i);
     }
   }
   function clear() {
+    if (route && connected && roster.some((session) => session.id === route)) {
+      const pages = slots.map((slot) =>
+        slot.data
+          ? {
+              ...slot.data,
+              top: slot.node.querySelector('.surface-body')?.scrollTop ?? slot.data.top ?? 0,
+              result: slot.data.loading ? null : slot.data.result,
+              loading: false,
+            }
+          : null,
+      );
+      saved.set(route, { pages, layout, target, ratio, readSize });
+    }
+    if (!connected) saved.clear();
+    ratio = 50;
     generation++;
     readSize = 0;
     count(0);
     slots.forEach((slot) => {
       slot.request++;
       slot.data = null;
+      slot.node.onpointerdown = null;
       slot.node.replaceChildren();
     });
     layout = 1;
@@ -294,6 +444,9 @@
     paintLayout();
   }
   function sync() {
+    for (const id of saved.keys()) {
+      if (!connected || !roster.some((session) => session.id === id)) saved.delete(id);
+    }
     if (!eligible()) {
       if (route) clear();
       else toolbar.hidden = true;
@@ -302,13 +455,40 @@
     if (route === active) return;
     if (route) clear();
     route = active;
+    const prior = saved.get(route);
+    saved.delete(route);
+    if (prior) {
+      ({ layout, target, ratio, readSize } = prior);
+      count(0);
+      slots.forEach((slot, i) => {
+        slot.data = prior.pages[i];
+      });
+    }
     paintLayout();
+    if (prior)
+      slots.forEach((slot, i) => {
+        paintSlot(i);
+        if (slot.data && !slot.data.result && !slot.data.error) {
+          const pending = slot.data.pending || { view: 'full' };
+          read(i, pending.view, pending.offset, pending.index, pending.backwards);
+        }
+      });
   }
-  function open({ workspace, name, item, revision }) {
+  function open({ workspace, name, item, revision }, destination) {
     if (!eligible() || !workspace || !item || !item.id) return;
     sync();
-    let i = slots.findIndex((slot) => slot.data?.workspace === workspace && slot.data.item.id === item.id);
-    if (i >= 0 && revision && slots[i].data.sourceRevision !== revision) {
+    let i =
+      destination === undefined
+        ? slots.findIndex((slot) => slot.data?.workspace === workspace && slot.data.item.id === item.id)
+        : destination;
+    const existing = slots[i]?.data;
+    if (
+      i >= 0 &&
+      (!existing ||
+        existing.workspace !== workspace ||
+        existing.item.id !== item.id ||
+        (revision && existing.sourceRevision !== revision))
+    ) {
       target = i;
       i = -1;
     }
@@ -323,17 +503,15 @@
         revision,
         sourceRevision: revision,
       };
-      if (layout === 1) layout = 3;
-      if (i >= layout - 1) layout = i + 2;
-      const available = slots.findIndex((slot, n) => n < layout - 1 && !slot.data);
-      target = available < 0 ? (i + 1) % (layout - 1) : available;
+      target = i;
     }
-    if (layout === 1) layout = 3;
+    if (layout === 1) layout = 2;
     if (i >= layout - 1) layout = i + 2;
     focus = -1;
     if (mobile()) mobileSlot = i;
     slots.forEach((_, n) => paintSlot(n));
     paintLayout();
+    if (!slots[i].data.result && !slots[i].data.loading) read(i, 'full');
     if (mobile()) slots[i].node.querySelector('.surface-back')?.focus();
   }
   document.addEventListener('keydown', (event) => {

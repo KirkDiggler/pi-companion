@@ -147,7 +147,58 @@
 .surface-back {
   display: none;
 }
+.surface-divider {
+  display: none;
+}
 @media (min-width: 1100px) {
+  body.rail-open {
+    padding-left: clamp(155px, var(--normal-rail, 230px), min(430px, 100vw - 750px));
+  }
+  body.rail-open #sessionRail:not([hidden]) {
+    width: clamp(155px, var(--normal-rail, 230px), min(430px, 100vw - 750px));
+  }
+  body.rail-compact {
+    padding-left: clamp(155px, var(--compact-rail, 166px), min(430px, 100vw - 750px));
+  }
+  body.rail-compact #sessionRail:not([hidden]) {
+    width: clamp(155px, var(--compact-rail, 166px), min(430px, 100vw - 750px));
+  }
+  #sessionRail .surface-divider,
+  #workarea.surface-open:not(.surface-focus) .surface-divider {
+    display: flex;
+    position: absolute;
+    z-index: 9;
+    width: 12px;
+    cursor: col-resize;
+    touch-action: none;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    top: 0;
+    bottom: 0;
+    right: -6px;
+  }
+  #workarea.surface-open:not(.surface-focus) .surface-divider {
+    left: calc(6px + var(--surface-width));
+    top: 52px;
+    right: auto;
+  }
+  .surface-divider:before {
+    content: '';
+    width: 4px;
+    height: 54px;
+    border-radius: 4px;
+    background: #67bba8;
+    box-shadow: 0 0 0 2px #0c1a20;
+  }
+  .surface-divider:is(:hover, :focus-visible, :active):before {
+    background: var(--mint);
+    height: 82px;
+  }
+  #workarea.surface-open:not(.surface-focus) {
+    grid-template-columns: var(--surface-width) minmax(0, 1fr);
+    position: relative;
+  }
   body:has(#workarea.surface-open) {
     height: 100dvh;
     display: flex;

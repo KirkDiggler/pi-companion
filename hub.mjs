@@ -110,7 +110,7 @@ function register(socket, hello) {
   if (hello.version !== version) {
     socket.end(
       JSON.stringify({
-        notice: `Companion version mismatch: terminal ${hello.version ?? 'unknown'}, hub ${version}. Run /reload and /remote version in this terminal before reconnecting.`,
+        notice: `Companion version mismatch: terminal ${hello.version ?? 'unknown'}, hub ${version}. Use matching builds. Restart idle Pi processes, resume with pi -r and check /remote version before reconnecting.`,
       }) + '\n',
     );
     return;

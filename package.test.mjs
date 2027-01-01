@@ -39,6 +39,8 @@ test('the distribution includes the dashboard and relay but no trial state, test
     'workspace.js',
     'surface-rail.js',
     'surface-rail.css',
+    'surface-picker.js',
+    'surface-picker.css',
     'surface-panes.js',
     'surface-panes.css',
     'workspace.css',

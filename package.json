@@ -1,6 +1,6 @@
 {
   "name": "pi-companion",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "A local, opt-in dashboard for live Pi sessions, shared artifacts and reviewed handoffs.",
   "license": "MIT",
   "private": true,
@@ -42,6 +42,8 @@
     "workspace.mjs",
     "surface-rail.js",
     "surface-rail.css",
+    "surface-picker.js",
+    "surface-picker.css",
     "surface-panes.js",
     "surface-panes.css",
     "workspace.js",

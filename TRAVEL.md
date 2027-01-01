@@ -97,7 +97,7 @@ tailscale serve status
 
 ## Update or remove
 
-**Update:** Save drafts and board notes. Run `/remote shutdown` from a connected Pi terminal, or `bash ~/.local/share/pi-companion/app/travel.sh disable` from the desktop if no terminal is connected. Leave the dedicated Serve route in place. From an updated, trusted checkout run `bash install.sh`. Run `/reload` in each idle Pi terminal before starting the service again with `bash ~/.local/share/pi-companion/app/travel.sh enable`. Check `/remote status`, use `/join` where needed and unlock with your passkey.
+**Update:** Save drafts and board notes. Run `/remote shutdown` from a connected Pi terminal, or `bash ~/.local/share/pi-companion/app/travel.sh disable` from the desktop if no terminal is connected. Leave the dedicated Serve route in place. From an updated, trusted checkout run `bash install.sh`. Restart idle Pi processes and resume the original conversations with `pi -r` rather than relying on `/reload` to replace cached modules. Start the service again with `bash ~/.local/share/pi-companion/app/travel.sh enable`. Check `/remote status`, use `/join` where needed and unlock with your passkey.
 
 **Remove:** Disable the service before unregistering the extension. Only turn off the HTTPS route below if it is dedicated to Companion.
 

@@ -153,6 +153,11 @@
         details.append(identified(node('summary', item.title), 'directory:' + k));
         details.addEventListener('toggle', () => {
           if ((expanded.get(k) === true) === details.open) return;
+          if (!details.isConnected) return;
+          if (details.open)
+            for (const sibling of state.items) {
+              if (sibling.kind === 'directory') expanded.set(key(home, sibling.id), false);
+            }
           expanded.set(k, details.open);
           if (details.open && !directories.has(k)) loadDirectory(home, item.id);
           render();
@@ -209,10 +214,12 @@
     for (const home of homes || []) {
       const k = key(home),
         details = node('details', undefined, 'surface-rail-home');
-      details.open = expanded.get(k) !== false;
+      if (!expanded.has(k)) expanded.set(k, home.id === homes[0].id);
+      details.open = expanded.get(k) === true;
       details.append(identified(node('summary', home.name), 'home:' + home.id));
       details.addEventListener('toggle', () => {
-        if ((expanded.get(k) !== false) === details.open) return;
+        if (!details.isConnected || (expanded.get(k) === true) === details.open) return;
+        if (details.open) for (const sibling of homes) expanded.set(key(sibling), false);
         expanded.set(k, details.open);
         if (details.open && !directories.has(k)) loadDirectory(home);
         render();
@@ -227,7 +234,7 @@
         for (const session of sessions) {
           const original = [...rows.children].find((row) => row.dataset.id === session.id);
           if (!original) continue;
-          original.classList.add('surface-rail-grouped');
+          if (details.open) original.classList.add('surface-rail-grouped');
           const label = original.querySelector('small')?.textContent;
           const b = button(
             '',

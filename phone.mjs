@@ -170,6 +170,8 @@ export function startPhone(
       ['/workspace.js', ['text/javascript; charset=utf-8', 'workspace.js']],
       ['/surface-rail.js', ['text/javascript; charset=utf-8', 'surface-rail.js']],
       ['/surface-rail.css', ['text/css; charset=utf-8', 'surface-rail.css']],
+      ['/surface-picker.js', ['text/javascript; charset=utf-8', 'surface-picker.js']],
+      ['/surface-picker.css', ['text/css; charset=utf-8', 'surface-picker.css']],
       ['/surface-panes.js', ['text/javascript; charset=utf-8', 'surface-panes.js']],
       ['/surface-panes.css', ['text/css; charset=utf-8', 'surface-panes.css']],
       ['/workspace.css', ['text/css; charset=utf-8', 'workspace.css']],

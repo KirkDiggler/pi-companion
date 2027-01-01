@@ -42,9 +42,15 @@ On the **Sessions** screen choose **Workspaces**. Browsing is read-only and neve
 
 ### Consult a workspace while writing
 
-While connected in a conversation, use the desktop sidebar or the **☰ Workspaces** button on narrow screens. The sidebar groups live conversations by their linked workspace; other sessions remain available. Choose a saved page to open its summary without sending anything to a model or changing the recipient. Directories expand. Use **Refresh** to reload the directory listings and select a page again to reopen a changed snapshot.
+While connected in a conversation, use the desktop sidebar or the **☰ Workspaces** button on narrow screens. The sidebar groups live conversations by their linked workspace; other sessions remain available. Choose a saved Page to read it directly without sending anything to a model or changing recipients. Expand one workspace at a time. Hover over or tap **Pages** to browse, focus a page name for its summary, then select it to replace that reference. Heading buttons jump within a complete Page. Use **+ Peek workspace** on desktop to compare. Use **Refresh** to reload the directory listings and select a page again to reopen a changed snapshot.
 
-Desktop layouts keep one composer: conversation only, two halves, a half with two quarters, or four quarters. **Use this pane** targets the next reference. **Focus reference** enlarges it; Escape restores the layout. On a phone choose **Back to draft**. Changing conversations, opening the session Page or Map, or losing the dashboard connection clears the references. The character counter adds selected summaries and serialized detail reads for this conversation view; it is not a token count or a network meter.
+Desktop layouts keep one composer: conversation only, two halves, a half with two quarters, or four quarters. **Use this pane** targets the next reference. **Focus reference** enlarges it; Escape restores the layout. On a phone choose **Back to draft**. Drag the sidebar and conversation dividers, use arrow keys or double-click to reset. The tab remembers the open snapshots, desktop layout, reading positions and chat split separately for each connected conversation. These are not live mirrors. Refreshing the browser, disconnecting that conversation or losing the dashboard connection clears the corresponding view memory.
+
+### Upgrading to 0.10.0
+
+Keep a trusted checkout of the prior build. Save drafts and wait for jobs to finish. Stop the old hub with `/remote shutdown` once, then update using your existing installation method. Do not mix managed Travel Mode and a second Pi package installation. Re-enable Travel Mode if applicable, restart Pi processes and use `pi -r` to resume the original conversations. Check `/remote version` and `/remote status`, use `/join` if needed and refresh browser tabs. Old terminals cannot join the new hub. Existing workspace links need no migration command.
+
+For rollback, stop the hub, preserve the local Companion data and reinstall the prior trusted build using the same method. Older builds do not recognize additional workspace writers: avoid changing bindings or creating workspaces with an older build. Never restore older workspace data over newer edits.
 
 ## Quick start
 
@@ -210,7 +216,7 @@ Save browser drafts and board notes first. `/remote shutdown` disconnects every 
 | Git via Pi | `pi update git:github.com/KirkDiggler/pi-companion` | `pi remove git:github.com/KirkDiggler/pi-companion` |
 | Managed Linux | Run `bash install.sh` from an updated, trusted checkout | `pi remove "$HOME/.local/share/pi-companion/app"` unregisters the package |
 
-For **on-demand** hosting, run `/remote shutdown` before updating or removing. Afterward, `/reload` each idle Pi terminal. To resume hosting, reconnect and pair again. For **Travel Mode**, follow its [update and removal steps](TRAVEL.md#update-or-remove) instead. Removing the extension does not erase local artifacts.
+For **on-demand** hosting, run `/remote shutdown` before updating or removing. Afterward, restart idle Pi processes and resume the original conversations with `pi -r`. To resume hosting, reconnect and pair again. For **Travel Mode**, follow its [update and removal steps](TRAVEL.md#update-or-remove) instead. Removing the extension does not erase local artifacts.
 
 ## Development checks
 

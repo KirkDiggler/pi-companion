@@ -28,7 +28,13 @@ try {
   await page.addScriptTag({ content: readFileSync('surface-rail.js', 'utf8') });
   await page.evaluate(() => workspaceRail.sync());
   await page.getByRole('button', { name: 'Page one' }).waitFor();
-  assert.deepEqual(await page.evaluate(() => calls), [{}, { workspace: 'one' }, { workspace: 'two' }]);
+  assert.deepEqual(await page.evaluate(() => calls), [{}, { workspace: 'one' }]);
+  await page.getByText('Two', { exact: true }).click();
+  await page.getByText('Page two', { exact: true }).waitFor();
+  assert.equal(await page.locator('.surface-rail-home[open]').count(), 1);
+  assert(await page.locator('#railRows [data-id=a]').isVisible());
+  await page.getByText('One', { exact: true }).click();
+  await page.getByText('Page one', { exact: true }).waitFor();
   assert.equal(await page.locator('#railRows [data-id=a]').isVisible(), false);
   assert.equal(await page.locator('#railRows [data-id=c]').isVisible(), true);
   await page.getByRole('button', { name: 'Page one' }).click();
@@ -92,7 +98,11 @@ try {
   });
   await page.getByText('Could not load · Retry').waitFor();
   assert.equal(await page.locator('#railRows [data-id=a]').isVisible(), true);
-  assert.equal(await page.locator('#railRows [data-id=b]').isVisible(), false);
+  assert.equal(
+    await page.locator('#railRows [data-id=b]').isVisible(),
+    true,
+    'collapsed workspace keeps its conversation reachable',
+  );
   await page.evaluate(() => {
     window.failRoot = false;
     window.empty = true;

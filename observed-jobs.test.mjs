@@ -119,6 +119,41 @@ test('detached workflow keeps approved captions for delayed children only within
   assert.doesNotMatch(JSON.stringify(h.changes), /PRIVATE|launch-|child-|first|second/);
 });
 
+for (const order of ['parent child receipt', 'receipt parent child']) {
+  test(`detached caption ordering: ${order}`, () => {
+    const h = harness();
+    const label = 'Public: Verify reconnect';
+    const call = { toolName: 'subagent', toolCallId: 'launch' };
+    h.cleanup.tool({ ...call, type: 'tool_execution_start', args: { tasks: [{ label }] } });
+    const actions = {
+      parent: () => h.emit('started', { sessionId: 'owner', mode: 'workflow', id: 'outer' }),
+      child: () =>
+        h.emit('started', {
+          sessionId: 'owner',
+          id: 'inner',
+          parentWorkflowRunId: 'outer',
+          description: label,
+        }),
+      receipt: () =>
+        h.cleanup.tool({
+          ...call,
+          type: 'tool_execution_end',
+          result: {
+            details: {
+              mode: 'workflow',
+              runId: 'outer',
+              asyncId: 'outer',
+              toolCallId: 'launch',
+              results: [],
+            },
+          },
+        }),
+    };
+    for (const step of order.split(' ')) actions[step]();
+    assert.equal(h.changes.at(-1).rows[1].purpose, 'Verify reconnect');
+  });
+}
+
 test('detached jobs can share a public caption without inventing usage', () => {
   const h = harness();
   const label = 'Public: Check reconnect';

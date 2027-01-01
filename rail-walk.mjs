@@ -84,11 +84,13 @@ try {
   await page.locator('#workspaceRailBackdrop').click({ position: { x: 380, y: 400 } });
   assert.equal(await page.locator('#sessionRail').isVisible(), false);
   await page.setViewportSize({ width: 1300, height: 800 });
+  // The media-query listener must restore the desktop rail after the drawer closes.
+  await page.locator('#sessionRail').waitFor();
   await page.evaluate(() => {
     window.fail = true;
     document.querySelector('#workspaceRailRefresh').click();
   });
-  await page.waitForTimeout(50);
+  await page.getByText('Saved work is unavailable.').waitFor();
   assert.equal(await page.locator('#railRows [data-id=a]').isVisible(), true);
   assert(!(await page.locator('body').innerText()).includes('secret'));
   await page.evaluate(() => {
@@ -110,8 +112,10 @@ try {
   });
   await page.getByText('No saved workspaces yet.').waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
-  assert(await page.locator('#workspaceRailTrigger').isVisible(), 'mobile can refresh an empty listing');
+  await page.locator('#workspaceRailTrigger').waitFor();
+  await page.locator('#sessionRail').waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1300, height: 800 });
+  await page.locator('#sessionRail').waitFor();
   assert.equal(await page.locator('#railRows [data-id=b]').isVisible(), true);
   await page.evaluate(() => {
     window.empty = false;

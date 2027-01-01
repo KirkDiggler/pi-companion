@@ -108,6 +108,7 @@
     const slot = slots[i],
       node = slot.node,
       state = slot.data;
+    const restoreFocus = node.contains(document.activeElement);
     const previous = node.querySelector('.surface-body');
     const scroll = state && node.dataset.item === state.item.id ? previous?.scrollTop : 0;
     node.dataset.item = state?.item.id || '';
@@ -186,9 +187,16 @@
         body.append(content);
       } else body.append(el('pre', result.markdown));
     }
+    if (result && state.previous?.length)
+      body.append(
+        button('Previous part', () => read(i, state.view, state.previous.at(-1), state.index, true)),
+      );
     if (result && result.next != null)
       body.append(button('Load more', () => read(i, state.view, result.next, state.index)));
+    body.tabIndex = -1;
+    body.setAttribute('aria-label', item.title);
     node.append(bar, body);
+    if (restoreFocus) body.focus({ preventScroll: true });
     if (scroll && !state.loading) body.scrollTop = scroll;
   }
   function select(i) {
@@ -214,7 +222,7 @@
     paintLayout();
     document.querySelector('#composer textarea')?.focus();
   }
-  async function read(i, view, offset, index) {
+  async function read(i, view, offset, index, backwards = false) {
     const slot = slots[i],
       state = slot.data;
     if (!state || !sameRoute()) return;
@@ -240,6 +248,13 @@
         return;
       state.loading = false;
       state.result = result;
+      // Remember actual boundaries: Unicode can shorten a chunk by one unit.
+      state.previous =
+        offset === undefined
+          ? []
+          : backwards
+            ? state.previous.slice(0, -1)
+            : [...(state.previous || []), state.offset ?? 0];
       state.view = view;
       state.offset = offset;
       state.index = index;

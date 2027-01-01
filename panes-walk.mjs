@@ -88,6 +88,13 @@ try {
     offset: 5,
     revision: 'rev',
   });
+  assert(
+    await page.evaluate(() => !!document.activeElement.closest('.surface-pane')),
+    'focus stays in the reading pane',
+  );
+  await page.getByRole('button', { name: 'Previous part' }).click({ timeout: 1500 });
+  await page.locator('.surface-pane pre').filter({ hasText: 'first' }).waitFor({ timeout: 1500 });
+  assert.equal(await page.evaluate(() => calls.at(-1).offset), 0);
   await page.getByRole('button', { name: 'Four quarters' }).click();
   const [chatQuarter, leftQuarter, rightQuarter] = await Promise.all([
     page.locator('#live').boundingBox(),

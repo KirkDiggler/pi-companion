@@ -71,13 +71,14 @@ async function wait(fn, label) {
   }
   throw Error('Timed out: ' + label);
 }
-function terminal() {
+function terminal(sessionFile) {
   const child = spawn(
     'pi',
     [
       '--mode',
       'rpc',
       '--offline',
+      ...(sessionFile ? ['--session', sessionFile] : []),
       '--no-approve',
       '--no-context-files',
       '--no-mcp',
@@ -110,6 +111,20 @@ function terminal() {
   }
   return {
     command,
+    async stopForResume() {
+      const id = String(++seq);
+      send({ type: 'get_state', id });
+      const response = await wait(
+        () => events.find((e) => e.type === 'response' && e.id === id),
+        'session path',
+      );
+      const file = response.data.sessionFile;
+      assert(file.startsWith(root + '/') && existsSync(file));
+      const done = once(child, 'exit');
+      child.kill();
+      await done;
+      return file;
+    },
     notice: (re) => wait(() => events.find((e) => e.method === 'notify' && re.test(e.message)), re.source),
     async tool(name, args = {}) {
       call = { name, args };
@@ -179,12 +194,13 @@ try {
     assert.equal((await t.tool('list_workspace')).workspace.name, name);
   }
   await a.command('/remote disconnect');
-  await a.command('/join');
-  await a.notice(/Joined Companion dashboard/);
-  assert.equal((await a.tool('list_workspace')).workspace.name, 'Engineering');
-  console.log('PASS real Pi: consent, independent writes, section updates and reconnect');
+  const resumed = terminal(await a.stopForResume());
+  await resumed.command('/join');
+  await resumed.notice(/Joined Companion dashboard/);
+  assert.equal((await resumed.tool('list_workspace')).workspace.name, 'Engineering');
+  console.log('PASS real Pi: consent, independent writes, section updates and fresh process resume');
   await b.command('/remote disconnect');
-  await a.command('/remote shutdown');
+  await resumed.command('/remote shutdown');
   await wait(() => !existsSync(root + '/pi-companion/hub.sock'), 'shutdown');
   for (const c of children)
     if (c.exitCode === null && c.signalCode === null) {
@@ -218,6 +234,9 @@ try {
   ]) {
     await click('Workspaces');
     await click(name);
+    await click('Directory overview');
+    await p.getByRole('button', { name: 'Full page' }).waitFor();
+    await click('Back');
     await click(area);
     await click(topic);
     assert.equal(await p.getByText('The guide body').count(), 0);

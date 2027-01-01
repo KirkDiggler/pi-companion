@@ -67,15 +67,34 @@ test('private workspaces, revisions, tree, pagination and browser projection', a
     assert.ok(part.markdown.length <= 8000);
     assert.equal(
       part.markdown +
-        (await workspaceTool(a, 'read_workspace', { id, view: 'full', offset: part.next })).markdown,
+        (
+          await workspaceTool(a, 'read_workspace', {
+            id,
+            view: 'full',
+            offset: part.next,
+            revision: part.revision,
+          })
+        ).markdown,
       big,
     );
+    await assert.rejects(
+      workspaceTool(a, 'read_workspace', { id, view: 'full', offset: part.next }),
+      /revision/i,
+    );
+    await workspaceTool(a, 'update_workspace_page', { id, base: part.base, markdown: 'changed' + big });
+    const stale = { id, view: 'full', offset: part.next, revision: part.revision };
+    await assert.rejects(workspaceTool(a, 'read_workspace', stale), /revision/i);
+    await assert.rejects(browseWorkspace({ workspace: one.id, ...stale }), /revision/i);
     for (let i = 0; i < 21; i++)
       await workspaceTool(b, 'create_workspace_page', { kind: 'page', title: `P${i}`, summary: 's' });
     const first = await browseWorkspace({ workspace: two.id });
     assert.equal(first.items.length, 20);
     assert.equal(first.next, 20);
-    assert.equal((await browseWorkspace({ workspace: two.id, offset: first.next })).items.length, 1);
+    assert.equal(
+      (await browseWorkspace({ workspace: two.id, offset: first.next, revision: first.revision })).items
+        .length,
+      1,
+    );
     await assert.rejects(browseWorkspace({ workspace: '../../etc' }));
   } finally {
     delete process.env.COMPANION_HOME;
@@ -122,6 +141,7 @@ test('section pagination, boundary safety, and competing writes', async () => {
       id,
       view: 'sections',
       offset: first.next,
+      revision: first.revision,
     });
     assert.equal(second.sections.length, 3);
     assert.equal(second.sections[0].index, 20);

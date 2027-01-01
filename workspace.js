@@ -37,7 +37,7 @@
   }
   const params = (state) => {
     const q = new URLSearchParams();
-    for (const key of ['workspace', 'parent', 'id', 'view', 'index', 'offset'])
+    for (const key of ['workspace', 'parent', 'id', 'view', 'index', 'offset', 'revision'])
       if (state[key] !== undefined) q.set(key, state[key]);
     return q.toString();
   };
@@ -74,8 +74,19 @@
       if (request !== serial) return;
       root.replaceChildren(
         toolbar,
-        el('p', 'Saved work is unavailable. Check the hub and try again.', 'ws-error'),
-        button('Retry', render),
+        el(
+          'p',
+          state.revision
+            ? 'This view may have changed. Reopen the workspace for the latest version.'
+            : 'Saved work is unavailable. Check the hub and try again.',
+          'ws-error',
+        ),
+        state.revision
+          ? button('Reopen workspace', () => {
+              stack = [{}, { workspace: state.workspace, name: state.name }];
+              render();
+            })
+          : button('Retry', render),
       );
     }
   }
@@ -85,16 +96,23 @@
       el('h2', 'Workspaces'),
       el('p', 'Saved work is independent of live sessions.', 'ws-muted'),
     );
-    if (!data.items.length) root.append(el('p', 'No saved workspaces yet.', 'ws-muted'));
+    if (!data.items.length)
+      root.append(
+        el(
+          'p',
+          'No saved workspaces yet. In a connected Pi terminal, use /workspace create <name>.',
+          'ws-muted',
+        ),
+      );
     for (const item of data.items) {
       const row = button('', () => push({ workspace: item.id, name: item.name }), 'ws-item');
       row.append(el('strong', item.name), el('span', 'Open workspace →', 'ws-meta'));
       root.append(row);
     }
   }
-  function nextPage(state, next) {
+  function nextPage(state, next, revision) {
     if (next !== undefined && next !== null)
-      root.append(button('Load more', () => push({ ...state, offset: next })));
+      root.append(button('Load more', () => push({ ...state, offset: next, revision })));
   }
   function showDirectory(state, data) {
     root.append(
@@ -102,15 +120,13 @@
       el('h2', state.title || data.workspace?.name || state.name),
       el('p', state.summary || 'Browse saved pages and directories.', 'ws-muted'),
     );
-    if (state.parent) {
-      const actions = el('div', undefined, 'ws-actions');
-      actions.append(
-        button('Directory overview', () =>
-          push({ workspace: state.workspace, id: state.parent, name: state.name }),
-        ),
-      );
-      root.append(actions);
-    }
+    const actions = el('div', undefined, 'ws-actions');
+    actions.append(
+      button('Directory overview', () =>
+        push({ workspace: state.workspace, id: state.parent ?? 'root', name: state.name }),
+      ),
+    );
+    root.append(actions);
     if (data.returnedCharacters !== undefined)
       root.append(el('p', `${data.returnedCharacters} characters returned`, 'ws-muted'));
     const stats = data.stats;
@@ -118,7 +134,7 @@
       root.append(
         el(
           'p',
-          `Tree depth · ${stats.count} directories · mean ${stats.mean?.toFixed(2) ?? '—'} · standard deviation ${stats.stddev?.toFixed(2) ?? '—'} · maximum ${stats.max ?? '—'} · over three ${stats.overThree}`,
+          `Tree depth · ${stats.count} ${stats.count === 1 ? 'directory' : 'directories'} · mean ${stats.mean?.toFixed(2) ?? '—'} · standard deviation ${stats.stddev?.toFixed(2) ?? '—'} · maximum ${stats.max ?? '—'} · over three ${stats.overThree}`,
           'ws-stats',
         ),
       );
@@ -145,13 +161,13 @@
         el('span', item.summary || 'No summary'),
         el(
           'span',
-          `${item.kind === 'directory' ? 'Directory' : 'Page'} · ${item.characters} characters${item.kind === 'directory' ? ` · ${item.children} children` : ''} →`,
+          `${item.kind === 'directory' ? 'Directory' : 'Page'} · ${item.characters} characters${item.kind === 'directory' ? ` · ${item.children} ${item.children === 1 ? 'child' : 'children'}` : ''} →`,
           'ws-meta',
         ),
       );
       root.append(row);
     }
-    nextPage(state, data.next);
+    nextPage(state, data.next, data.revision);
   }
   function showNode(state, data) {
     root.append(
@@ -160,7 +176,7 @@
       el('p', data.summary || 'No summary', 'ws-muted'),
       el(
         'p',
-        `${data.characters} characters${data.kind === 'directory' ? ` · ${data.children} children` : ''}${data.returnedCharacters !== undefined ? ` · ${data.returnedCharacters} returned` : ''}`,
+        `${data.characters} characters${data.kind === 'directory' ? ` · ${data.children} ${data.children === 1 ? 'child' : 'children'}` : ''}${data.returnedCharacters !== undefined ? ` · ${data.returnedCharacters} returned` : ''}`,
         'ws-muted',
       ),
     );
@@ -187,6 +203,7 @@
                 view: 'section',
                 index: section.index,
                 name: state.name,
+                revision: data.revision,
               }),
             'ws-item',
           ),
@@ -200,7 +217,7 @@
         root.append(body);
       } else root.append(el('pre', data.markdown));
     }
-    nextPage(state, data.next);
+    nextPage(state, data.next, data.revision);
   }
   opener.onclick = () => {
     characters = 0;

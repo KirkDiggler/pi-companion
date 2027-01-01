@@ -148,7 +148,12 @@ function stats(data) {
     overThree: depths.filter((d) => d > 3).length,
   };
 }
-function list(workspace, data, args) {
+function checkRevision(args, revision) {
+  if ((number(args.offset) > 0 || args.revision !== undefined) && args.revision !== revision)
+    throw new WorkspaceError('Current revision required; restart the read');
+}
+function list(workspace, data, args, revision) {
+  checkRevision(args, revision);
   const parent = args.parent ?? 'root',
     offset = number(args.offset);
   const n = node(data, parent);
@@ -156,6 +161,7 @@ function list(workspace, data, args) {
   const children = Object.values(data.nodes).filter((v) => v.parent === parent);
   return counted({
     workspace,
+    revision,
     parent,
     items: children.slice(offset, offset + 20).map((n) => item(data, n)),
     ...(offset + 20 < children.length ? { next: offset + 20 } : {}),
@@ -179,8 +185,10 @@ function readNode(workspace, data, revision, args, browser) {
   const n = node(data, args.id),
     view = args.view ?? 'summary';
   if (!['summary', 'full', 'sections', 'section'].includes(view)) throw new WorkspaceError('Invalid view');
+  checkRevision(args, revision);
   let result = {
     workspace,
+    revision,
     ...item(data, n),
     ...(!browser ? { base: hash(`${workspace.id}:${n.id}:${revision}`) } : {}),
   };
@@ -188,15 +196,13 @@ function readNode(workspace, data, revision, args, browser) {
   if (view === 'sections') {
     const all = sections(n.markdown),
       offset = number(args.offset);
-    result.sections = all
-      .slice(offset, offset + 20)
-      .map(({ index, name, level }) => ({
-        index,
-        level,
-        ...(name.length <= 240
-          ? { name }
-          : { name: name.slice(0, 239).replace(/[\uD800-\uDBFF]$/, '') + '…', truncated: true }),
-      }));
+    result.sections = all.slice(offset, offset + 20).map(({ index, name, level }) => ({
+      index,
+      level,
+      ...(name.length <= 240
+        ? { name }
+        : { name: name.slice(0, 239).replace(/[\uD800-\uDBFF]$/, '') + '…', truncated: true }),
+    }));
     if (offset + 20 < all.length) result.next = offset + 20;
   }
   if (view === 'section') {
@@ -276,8 +282,8 @@ async function forSession(session) {
 }
 async function workspaceToolImpl(session, operation, args = {}) {
   const allowed = {
-    list_workspace: ['parent', 'offset'],
-    read_workspace: ['id', 'view', 'index', 'offset'],
+    list_workspace: ['parent', 'offset', 'revision'],
+    read_workspace: ['id', 'view', 'index', 'offset', 'revision'],
     create_workspace_page: ['parent', 'kind', 'title', 'summary', 'markdown'],
     update_workspace_page: ['id', 'base', 'markdown', 'summary', 'title', 'index'],
   };
@@ -287,7 +293,7 @@ async function workspaceToolImpl(session, operation, args = {}) {
     dir = workspaceDir(workspace.id);
   const { revision, data } = await snapshot(dir, null);
   if (!data || !revision) throw new WorkspaceError('Workspace unavailable');
-  if (operation === 'list_workspace') return list(workspace, data, args);
+  if (operation === 'list_workspace') return list(workspace, data, args, revision);
   if (operation === 'read_workspace') return readNode(workspace, data, revision, args, false);
   if (operation === 'create_workspace_page') {
     const parent = node(data, args.parent ?? 'root');
@@ -324,7 +330,7 @@ async function workspaceToolImpl(session, operation, args = {}) {
   return { id: n.id, title: n.title };
 }
 async function browseWorkspaceImpl(args = {}) {
-  argsOnly(args, ['workspace', 'parent', 'id', 'view', 'index', 'offset']);
+  argsOnly(args, ['workspace', 'parent', 'id', 'view', 'index', 'offset', 'revision']);
   const { data: entries } = await snapshot(registry(), []);
   if (args.workspace === undefined) {
     if (Object.keys(args).length) throw new WorkspaceError('Workspace required');
@@ -343,7 +349,7 @@ async function browseWorkspaceImpl(args = {}) {
   }
   if (args.view !== undefined || args.index !== undefined)
     throw new WorkspaceError('Invalid workspace arguments');
-  return list(workspace, data, args);
+  return list(workspace, data, args, revision);
 }
 
 // Do not leak disk paths, Git diagnostics, or stack-derived internals to callers.

@@ -341,7 +341,7 @@ export function startPhone(
         const query = new URL(req.url, 'https://companion.invalid').searchParams;
         const args = {};
         for (const [key, value] of query) {
-          if (!['workspace', 'parent', 'id', 'view', 'offset', 'index'].includes(key) ||
+          if (!['workspace', 'parent', 'id', 'view', 'offset', 'index', 'revision'].includes(key) ||
               Object.hasOwn(args, key)) return reply(400, 'Invalid workspace request');
           if (key === 'offset' || key === 'index') {
             if (!/^(0|[1-9]\d*)$/.test(value) || !Number.isSafeInteger(Number(value)))

@@ -42,8 +42,8 @@ const pending = new Map();
 // The connection is the authority for workspace ownership, never a supplied ID.
 // Validate here too: local peers need not be Pi or honor the tool schemas.
 const workspaceSchemas = {
-  list_workspace: { parent: 'string', offset: 'integer' },
-  read_workspace: { id: 'string!', view: 'view', index: 'integer', offset: 'integer' },
+  list_workspace: { parent: 'string', offset: 'integer', revision: 'string' },
+  read_workspace: { id: 'string!', view: 'view', index: 'integer', offset: 'integer', revision: 'string' },
   create_workspace_page: { parent: 'string', kind: 'kind!', title: 'title!', summary: 'summary!', markdown: 'string' },
   update_workspace_page: { id: 'string!', base: 'string!', markdown: 'string', summary: 'summary', title: 'title', index: 'integer' },
 };

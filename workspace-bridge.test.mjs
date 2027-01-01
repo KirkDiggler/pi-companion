@@ -119,8 +119,8 @@ test(
     handlers.before_agent_start(p, ctx);
     assert.equal(p.systemPromptOptions.sections.companion_workspace, undefined);
     const shapes = {
-      list_workspace: ['parent', 'offset'],
-      read_workspace: ['id', 'view', 'index', 'offset'],
+      list_workspace: ['parent', 'offset', 'revision'],
+      read_workspace: ['id', 'view', 'index', 'offset', 'revision'],
       create_workspace_page: ['parent', 'kind', 'title', 'summary', 'markdown'],
       update_workspace_page: ['id', 'base', 'markdown', 'summary', 'title', 'index'],
     };
@@ -129,6 +129,10 @@ test(
       assert.deepEqual(Object.keys(schema.args[0]), keys);
       assert.equal(schema.args[1].additionalProperties, false);
     }
+    await commands.workspace.handler('create Ephemeral', ctx);
+    assert.equal(confirms.length, 0);
+    assert.match(notices.at(-1), /persistent/i);
+    ctx.sessionManager.getSessionFile = () => root + '/saved.jsonl';
     confirmation = false;
     await commands.workspace.handler('create Cancelled', ctx);
     assert.match(confirms.at(-1).join(' '), /all paired browsers.*read.*disconnected/i);
@@ -137,7 +141,7 @@ test(
     await commands.workspace.handler('create My Workspace', ctx);
     assert(notices.some((s) => s.includes('My Workspace')));
     const result = JSON.parse(
-      (await tools.list_workspace.execute('x', { parent: 'root', offset: 2 }, undefined, undefined, ctx))
+      (await tools.list_workspace.execute('x', { parent: 'root', offset: 0 }, undefined, undefined, ctx))
         .content[0].text,
     );
     assert.equal(result.workspace.name, 'My Workspace');

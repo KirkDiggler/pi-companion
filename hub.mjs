@@ -14,6 +14,7 @@ import { shareImage, readImage, storeImage, discardImage } from './images.mjs';
 import { Board, openTerminal, loadWorkspace } from './dispatch.mjs';
 import { linkMapExchange, loadMap, point, replyToMapQuestion, restoreMapHistory } from './shape.mjs';
 import { linkTool, replyTool } from './map-chat.mjs';
+import { createWorkspace, workspaceTool, WorkspaceError } from './workspace.mjs';
 const travel = process.argv[3] === '--travel';
 const marker = join(homedir(), '.local/share/pi-companion/travel.enabled');
 if (travel && !existsSync(marker)) process.exit(0);
@@ -38,6 +39,33 @@ const roster = () => ({
 });
 const announce = () => phone?.broadcast(roster());
 const pending = new Map();
+// The connection is the authority for workspace ownership, never a supplied ID.
+// Validate here too: local peers need not be Pi or honor the tool schemas.
+const workspaceSchemas = {
+  list_workspace: { parent: 'string', offset: 'integer' },
+  read_workspace: { id: 'string!', view: 'view', index: 'integer', offset: 'integer' },
+  create_workspace_page: { parent: 'string', kind: 'kind!', title: 'title!', summary: 'summary!', markdown: 'string' },
+  update_workspace_page: { id: 'string!', base: 'string!', markdown: 'string', summary: 'summary', title: 'title', index: 'integer' },
+};
+function validWorkspaceArgs(operation, args) {
+  if (!Object.hasOwn(workspaceSchemas, operation) || !args || typeof args !== 'object' || Array.isArray(args)) return false;
+  const schema = workspaceSchemas[operation];
+  if (Object.keys(args).some((key) => !Object.hasOwn(schema, key))) return false;
+  return Object.entries(schema).every(([key, rule]) => {
+    const required = rule.endsWith('!');
+    const kind = required ? rule.slice(0, -1) : rule;
+    const value = args[key];
+    if (value === undefined) return !required && !Object.hasOwn(args, key);
+    if (kind === 'integer') return Number.isSafeInteger(value) && value >= 0;
+    if (typeof value !== 'string') return false;
+    if (kind === 'view') return ['summary', 'full', 'sections', 'section'].includes(value);
+    if (kind === 'kind') return ['directory', 'page'].includes(value);
+    if (kind === 'title') return value.length <= 100;
+    if (kind === 'summary') return value.length <= 240;
+    return true;
+  });
+}
+
 async function upload(id, text, bytes, authorized) {
   const target = sessions.get(id);
   if (!target) return [410, 'Session disconnected'];
@@ -262,6 +290,22 @@ const server = createServer((socket) => {
       write(socket, {
         notice: `Pi Companion ${version} · connected · ${sessions.size} session${sessions.size === 1 ? '' : 's'} · ${phone.status}`,
       });
+      return;
+    }
+    if (msg.workspaceCreate || msg.workspace) {
+      // Creation is a separate terminal command, never an agent operation.
+      const request = msg.workspace;
+      let job;
+      if (msg.workspaceCreate && !request && typeof msg.workspaceCreate.name === 'string' &&
+          Object.keys(msg.workspaceCreate).length === 1) {
+        job = Promise.resolve().then(() => createWorkspace(entry.session, msg.workspaceCreate.name));
+      } else if (request && !msg.workspaceCreate && typeof request === 'object' &&
+                 validWorkspaceArgs(request.operation, request.args)) {
+        job = Promise.resolve().then(() => workspaceTool(entry.session, request.operation, request.args));
+      } else job = Promise.reject(Error('Invalid workspace request'));
+      job.then((result) => write(socket, { ack: msg.contribution, notice: JSON.stringify(result) }))
+        .catch((error) => write(socket, { ack: msg.contribution, problem: true,
+          notice: error instanceof WorkspaceError ? `Workspace request failed: ${error.message}` : 'Workspace request failed. Check the operation, binding and current revision.' }));
       return;
     }
     if (msg.artifact) {

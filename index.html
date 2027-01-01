@@ -729,6 +729,7 @@
       }
     </style>
     <link rel="stylesheet" href="/map.css" />
+    <link rel="stylesheet" href="/workspace.css" />
   </head>
   <body>
     <dialog id="imageViewer" aria-label="Shared image"><div><strong></strong><button type="button">Close</button></div><section><img alt="" /></section></dialog>
@@ -754,7 +755,7 @@
     <form id="pair">
       <h1>Connect to Pi Companion</h1>
       <button type="button" id="unlock" hidden>Unlock with passkey</button>
-      <p>This tab can read and send messages to every session you connect to this service.</p>
+      <p>This tab can read all saved workspaces, even after sessions disconnect. It can also read and send messages to every connected session.</p>
       <p>
         For Tailscale, match the HTTPS address in your terminal and stop on any certificate warning.
         For a local IP address, verify the certificate’s SHA-256 fingerprint against your desktop
@@ -782,6 +783,10 @@
       </section>
       <output id="keyResult" aria-live="polite"></output>
       <output id="notice"></output>
+      <section class="saved-workspaces" aria-label="Saved workspaces">
+        <div class="saved-workspaces-intro"><div><strong>Saved workspaces</strong><p>Read saved work, even when sessions are disconnected.</p></div><button type="button" id="openWorkspaces">Workspaces</button></div>
+        <div id="workspaceReader" hidden aria-live="polite"></div>
+      </section>
       <div id="work"></div>
       <div id="cards"></div>
       <dialog id="reviewDialog">
@@ -938,6 +943,7 @@
     <script src="/board.js"></script>
     <!-- travel -->
     <script src="/phone.js"></script>
+    <script src="/workspace.js"></script>
     <script src="/page.js"></script>
     <script src="/map.js"></script>
   </body>

@@ -1,0 +1,137 @@
+.saved-workspaces {
+  margin: 20px 0;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  background: #14242a;
+  overflow: hidden;
+}
+.saved-workspaces-intro {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px;
+}
+.saved-workspaces-intro strong {
+  color: #e5f6f3;
+}
+.saved-workspaces-intro p {
+  color: var(--dim);
+  margin: 3px 0 0;
+  font-size: 13px;
+}
+#workspaceReader {
+  border-top: 1px solid var(--edge);
+  padding: 16px;
+  min-width: 0;
+}
+#workspaceReader[hidden] {
+  display: none;
+}
+#workspaceReader .ws-toolbar,
+#workspaceReader .ws-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+#workspaceReader .ws-toolbar {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+#workspaceReader button {
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#workspaceReader {
+  scroll-margin-top: 90px;
+  overflow-wrap: anywhere;
+}
+#workspaceReader .ws-body {
+  line-height: 1.6;
+  overflow: auto;
+  margin: 14px 0;
+  padding: 4px 16px;
+  background: #0f1d22;
+  border-radius: 12px;
+}
+#workspaceReader .ws-body a {
+  color: var(--mint);
+}
+#workspaceReader .ws-body td,
+#workspaceReader .ws-body th {
+  padding: 6px;
+  border: 1px solid var(--edge);
+}
+#workspaceReader .ws-toolbar button,
+#workspaceReader .ws-actions button {
+  padding: 8px 12px;
+  font-size: 14px;
+}
+#workspaceReader h2 {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+#workspaceReader .ws-eyebrow {
+  color: var(--mint);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 11px;
+  font-weight: 700;
+  margin: 0 0 8px;
+}
+#workspaceReader .ws-muted {
+  color: var(--dim);
+  font-size: 13px;
+  margin: 6px 0 14px;
+}
+#workspaceReader .ws-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 8px 0;
+  padding: 14px;
+  background: #192e34;
+  color: inherit;
+  border: 1px solid #314b50;
+}
+#workspaceReader .ws-item:hover {
+  border-color: var(--mint);
+}
+#workspaceReader .ws-item strong,
+#workspaceReader .ws-item span {
+  display: block;
+}
+#workspaceReader .ws-item span {
+  color: var(--dim);
+  font-size: 13px;
+  margin-top: 4px;
+}
+#workspaceReader .ws-item .ws-meta {
+  color: var(--mint);
+  font-size: 12px;
+}
+#workspaceReader .ws-stats {
+  border-left: 2px solid #4b9386;
+  padding: 4px 0 4px 12px;
+  margin: 16px 0;
+  color: var(--dim);
+  font-size: 13px;
+}
+#workspaceReader pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    14px/1.6 ui-monospace,
+    monospace;
+  background: #0f1d22;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 14px;
+  max-height: 55vh;
+  overflow: auto;
+}
+#workspaceReader .ws-error {
+  color: #ffd5bd;
+}

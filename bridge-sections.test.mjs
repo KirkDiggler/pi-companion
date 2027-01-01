@@ -12,6 +12,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 // directly, so a minimal schema builder stands in for Pi's schema construction.
 registerHooks({ resolve(specifier, context, next) {
   if (specifier === 'typebox') return { url: 'data:text/javascript,export const Type=new Proxy({}, {get:(_,name)=>(...args)=>({name,args})})', shortCircuit: true };
+  // A terminal opened before the job display upgrade can retain the old ESM
+  // namespace on /reload. Expose exactly its public surface to the new factory.
+  if (specifier === './activity-targets.mjs') {
+    const url = new URL('./activity-targets.mjs', import.meta.url).href;
+    return { url: `data:text/javascript,export { loadActivityTargets } from '${url}'`, shortCircuit: true };
+  }
   return next(specifier, context);
 } });
 const { default: bridge } = await import('./bridge.ts');
@@ -67,6 +73,8 @@ test('bridge permissions and real hub section routing, Page notifications and re
     registerFlag() {}, getActiveTools: () => active,
   };
   bridge(pi);
+  assert.equal(typeof commands.join?.handler, 'function', '/join survives a cached activity module');
+  assert.equal(typeof commands.remote?.handler, 'function', '/remote survives a cached activity module');
   const ctx = { cwd: root, isIdle: () => true, ui: { setStatus() {}, notify: text => notices.push(text) },
     sessionManager: { getSessionId: () => 'a'.repeat(36), getSessionName: () => 'Test', getHeader: () => ({}), getSessionDir: () => root, getBranch: () => [] } };
   const names = ['list_sections', 'get_section', 'update_section']; active = names;

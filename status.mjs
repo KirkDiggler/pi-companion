@@ -1,10 +1,4 @@
 // Local schemas supply all public strings. Extension events supply only numeric selections and counts.
-import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { readConfig } from './activity-targets.mjs';
-export function approvedDisplays(file = join(homedir(), '.config', 'pi-companion', 'displays.json')) {
-  return readConfig(file) ?? {};
-}
 const caption = (s) => typeof s === 'string' && /^[A-Za-z][A-Za-z0-9 -]{0,25}$/.test(s);
 const field = (s) => typeof s === 'string' && /^[a-z][a-zA-Z0-9_-]{0,31}$/.test(s);
 function projectRows(schema, rows, currentSlot) {

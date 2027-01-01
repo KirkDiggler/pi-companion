@@ -70,6 +70,90 @@ test('uses explicit public labels and joins out-of-order terminal metadata by id
   assert.doesNotMatch(JSON.stringify(h.changes), /PRIVATE|runId|first|second|third/);
 });
 
+test('detached workflow keeps approved captions for delayed children only within their parent', () => {
+  const h = harness();
+  const start = (id, props) => h.emit('started', { sessionId: 'owner', id, ...props });
+  const labels = ['Public: Check usage | Compare totals', 'Public: Check calls'];
+  function launch(runId, captions) {
+    const call = { toolName: 'subagent', toolCallId: `launch-${runId}` };
+    h.cleanup.tool({
+      ...call,
+      type: 'tool_execution_start',
+      args: { tasks: captions.map((label) => ({ label, task: 'PRIVATE' })) },
+    });
+    // The first parent can only be correlated through the launch receipt.
+    start(runId, { mode: 'workflow', toolCallId: runId === 'first' ? undefined : call.toolCallId });
+    h.cleanup.tool({
+      ...call,
+      type: 'tool_execution_end',
+      result: {
+        details: { mode: 'workflow', runId, asyncId: runId, toolCallId: call.toolCallId, results: [] },
+      },
+    });
+  }
+  launch('first', labels);
+  launch('second', ['Public: Other work']);
+  const child = (id, parentWorkflowRunId, description) =>
+    start(id, {
+      agent: 'worker',
+      mode: 'single',
+      parentWorkflowRunId,
+      description,
+      toolCallId: `child-${id}`,
+    });
+  child('b', 'first', labels[1]);
+  child('wrong', 'second', labels[0]);
+  child('a', 'first', labels[0]);
+  child('c', 'second', 'Public: Other work');
+  const rows = h.changes.at(-1).rows;
+  assert.deepEqual(
+    rows.map((r) => r.purpose),
+    [undefined, undefined, 'Check calls', undefined, 'Check usage', 'Other work'],
+  );
+  assert.equal(rows[4].info, 'Compare totals');
+  assert.equal(rows[0].name, 'Workflow');
+  assert.equal(rows[1].name, 'Workflow');
+  h.emit('complete', { sessionId: 'owner', runId: 'first', success: true });
+  child('late', 'first', labels[1]);
+  assert.equal(h.changes.at(-1).rows.find((r) => r.slot === 7).purpose, undefined);
+  assert.doesNotMatch(JSON.stringify(h.changes), /PRIVATE|launch-|child-|first|second/);
+});
+
+for (const order of ['parent child receipt', 'receipt parent child']) {
+  test(`detached caption ordering: ${order}`, () => {
+    const h = harness();
+    const label = 'Public: Verify reconnect';
+    const call = { toolName: 'subagent', toolCallId: 'launch' };
+    h.cleanup.tool({ ...call, type: 'tool_execution_start', args: { tasks: [{ label }] } });
+    const actions = {
+      parent: () => h.emit('started', { sessionId: 'owner', mode: 'workflow', id: 'outer' }),
+      child: () =>
+        h.emit('started', {
+          sessionId: 'owner',
+          id: 'inner',
+          parentWorkflowRunId: 'outer',
+          description: label,
+        }),
+      receipt: () =>
+        h.cleanup.tool({
+          ...call,
+          type: 'tool_execution_end',
+          result: {
+            details: {
+              mode: 'workflow',
+              runId: 'outer',
+              asyncId: 'outer',
+              toolCallId: 'launch',
+              results: [],
+            },
+          },
+        }),
+    };
+    for (const step of order.split(' ')) actions[step]();
+    assert.equal(h.changes.at(-1).rows[1].purpose, 'Verify reconnect');
+  });
+}
+
 test('detached jobs can share a public caption without inventing usage', () => {
   const h = harness();
   const label = 'Public: Check reconnect';
@@ -79,8 +163,12 @@ test('detached jobs can share a public caption without inventing usage', () => {
   for (const toolCallId of ['b', 'a']) {
     const id = `run-${toolCallId}`;
     h.emit('started', { sessionId: 'owner', id, toolCallId, description: label });
-    h.cleanup.tool({ type: 'tool_execution_end', toolName: 'subagent', toolCallId,
-      result: { details: { runId: id, results: [] } } });
+    h.cleanup.tool({
+      type: 'tool_execution_end',
+      toolName: 'subagent',
+      toolCallId,
+      result: { details: { runId: id, results: [] } },
+    });
     h.emit('complete', { sessionId: 'owner', id, runId: id, success: true });
   }
   for (const row of h.changes.at(-1).rows) {

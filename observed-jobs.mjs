@@ -44,7 +44,8 @@ function usageFields(row, durationMs) {
 /** Observe pi-subagents async events for one exact session. Returns an unsubscribe function. */
 export function observeJobs(events, owner, change) {
   const jobs = new Map(),
-    calls = new Map();
+    calls = new Map(),
+    receipts = new Map();
   function tool(ev) {
     if (!active || !validOwner || ev.toolName !== 'subagent' || !ev.toolCallId) return;
     if (ev.type === 'tool_execution_start') {
@@ -66,12 +67,37 @@ export function observeJobs(events, owner, change) {
     const data = ev.result?.details,
       trace = data?.workflow?.trace;
     if (!Array.isArray(data?.results) || data.results.length > MAX_JOBS) return;
+    // The receipt can precede the parent start or follow a worker start.
+    // Retain only approved captions, scoped to the exact workflow ID.
+    let changed = false;
+    const parent = jobs.get(data.runId);
+    if (
+      !ev.isError &&
+      data.mode === 'workflow' &&
+      data.toolCallId === ev.toolCallId &&
+      data.asyncId === data.runId &&
+      typeof data.runId === 'string' &&
+      data.runId.length > 0 &&
+      data.runId.length <= MAX_ID_LENGTH &&
+      !parent?.ended
+    ) {
+      if (!parent && receipts.size < MAX_JOBS) receipts.set(data.runId, labels);
+      if (parent?.name === 'Workflow') {
+        parent.labels = labels;
+        for (const child of jobs.values()) {
+          if (child.awaiting !== data.runId) continue;
+          child.brief = labels.get(child.candidate);
+          delete child.awaiting;
+          delete child.candidate;
+          if (child.brief) changed = true;
+        }
+      }
+    }
     const mapped = new Map();
     for (const result of data.results) {
       const id = result?.runId;
       if (jobs.has(id)) mapped.set(id, mapped.has(id) ? null : result);
     }
-    let changed = false;
     for (const [id, result] of mapped) {
       if (!result) continue;
       const job = jobs.get(id);
@@ -165,9 +191,23 @@ export function observeJobs(events, owner, change) {
     if (started) {
       if (job.started) return;
       job.started = true;
-      job.name = ROLES.get(payload.agent) ?? 'Job';
       const origin = calls.get(payload.toolCallId);
-      if (origin) job.brief = origin.get(payload.description);
+      const parent = jobs.get(payload.parentWorkflowRunId);
+      job.name = payload.mode === 'workflow' ? 'Workflow' : ROLES.get(payload.agent) ?? 'Job';
+      if (job.name === 'Workflow') {
+        if (!job.ended) job.labels = receipts.get(id) ?? origin;
+        receipts.delete(id);
+      } else if (parent?.name === 'Workflow') {
+        job.brief = parent.labels?.get(payload.description);
+        if (
+          !parent.ended &&
+          !parent.labels &&
+          [...calls.values()].some((labels) => labels.has(payload.description))
+        ) {
+          job.awaiting = payload.parentWorkflowRunId;
+          job.candidate = payload.description;
+        }
+      } else if (origin) job.brief = origin.get(payload.description);
       else {
         // Workflow jobs can carry a child call ID, not the outer tool call ID.
         const candidates = [...calls.values()].filter((labels) => labels.has(payload.description));
@@ -176,6 +216,14 @@ export function observeJobs(events, owner, change) {
     } else {
       if (job.ended) return;
       job.ended = true;
+      receipts.delete(id);
+      delete job.labels;
+      if (job.name === 'Workflow')
+        for (const child of jobs.values()) {
+          if (child.awaiting !== id) continue;
+          delete child.awaiting;
+          delete child.candidate;
+        }
       job.failed = payload.success === false;
     }
     publish();
@@ -195,6 +243,7 @@ export function observeJobs(events, owner, change) {
     active = false;
     jobs.clear();
     calls.clear();
+    receipts.clear();
     try {
       unsubscribeStart();
     } finally {

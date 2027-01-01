@@ -10,7 +10,7 @@ Companion listens for session-matched `subagent:async-started` and `subagent:asy
 
 A browser refresh gets the current in-memory projection. A terminal disconnect, reload or session change discards it. The first 256 distinct IDs are retained locally for deduplication; overflow indicates incomplete coverage. At most 24 rows appear, pending first, then the most recent starts among ended jobs. Unknown roles become Job. No polling or extra model calls. The observer matches explicitly public `subagent` labels to launch descriptions or result traces. Use `Public: Check reconnect | Verify the late join count` as a label (80 characters maximum, plain English; explanation optional). The prefix opts that text into sharing with all paired browsers. Do not include private details. Unmarked labels, raw tasks, IDs and result text are not forwarded.
 
-Matching run IDs in a `subagent` result may add recognized model names, rounded duration, turns and token counts. Missing data is omitted. A failed count is a subset of ended jobs. A completion is not a verified finding. The Current line uses approved lead activity or a configured provider’s public description; it does not infer a background worker’s current command.
+Matching run IDs in a `subagent` result may add recognized model names, rounded duration, turns and token counts. Detached launches that return an empty results list before completion show no usage: the later lifecycle event has no counters. Missing data is omitted. A failed count is a subset of ended jobs. A completion is not a verified finding. The Current line uses approved lead activity or a configured provider’s public description; it does not infer a background worker’s current command.
 
 ## Optional snapshots (experimental)
 

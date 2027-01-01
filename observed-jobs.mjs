@@ -166,8 +166,13 @@ export function observeJobs(events, owner, change) {
       if (job.started) return;
       job.started = true;
       job.name = ROLES.get(payload.agent) ?? 'Job';
-      const candidates = [...calls.values()].filter((labels) => labels.has(payload.description));
-      if (candidates.length === 1) job.brief = candidates[0].get(payload.description);
+      const origin = calls.get(payload.toolCallId);
+      if (origin) job.brief = origin.get(payload.description);
+      else {
+        // Workflow jobs can carry a child call ID, not the outer tool call ID.
+        const candidates = [...calls.values()].filter((labels) => labels.has(payload.description));
+        if (candidates.length === 1) job.brief = candidates[0].get(payload.description);
+      }
     } else {
       if (job.ended) return;
       job.ended = true;

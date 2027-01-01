@@ -70,6 +70,26 @@ test('uses explicit public labels and joins out-of-order terminal metadata by id
   assert.doesNotMatch(JSON.stringify(h.changes), /PRIVATE|runId|first|second|third/);
 });
 
+test('detached jobs can share a public caption without inventing usage', () => {
+  const h = harness();
+  const label = 'Public: Check reconnect';
+  for (const toolCallId of ['a', 'b']) {
+    h.cleanup.tool({ type: 'tool_execution_start', toolName: 'subagent', toolCallId, args: { label } });
+  }
+  for (const toolCallId of ['b', 'a']) {
+    const id = `run-${toolCallId}`;
+    h.emit('started', { sessionId: 'owner', id, toolCallId, description: label });
+    h.cleanup.tool({ type: 'tool_execution_end', toolName: 'subagent', toolCallId,
+      result: { details: { runId: id, results: [] } } });
+    h.emit('complete', { sessionId: 'owner', id, runId: id, success: true });
+  }
+  for (const row of h.changes.at(-1).rows) {
+    assert.equal(row.purpose, 'Check reconnect');
+    assert.equal(row.done, true);
+    assert.deepEqual(row.fields, [`Job ${row.slot}`, 'Start seen']);
+  }
+});
+
 test('no matching result is better than borrowing another job’s data', () => {
   const h = harness();
   const ev = { toolName: 'subagent', toolCallId: 'call' };

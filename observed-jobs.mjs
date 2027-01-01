@@ -66,6 +66,19 @@ export function observeJobs(events, owner, change) {
     const data = ev.result?.details,
       trace = data?.workflow?.trace;
     if (!Array.isArray(data?.results) || data.results.length > MAX_JOBS) return;
+    // A detached launch returns before its children start. Keep only approved
+    // captions on the observed parent, never a global pool of finished calls.
+    const parent = jobs.get(data.runId);
+    if (
+      !ev.isError &&
+      data.mode === 'workflow' &&
+      data.toolCallId === ev.toolCallId &&
+      data.asyncId === data.runId &&
+      parent?.name === 'Workflow' &&
+      !parent.ended
+    ) {
+      parent.labels = labels;
+    }
     const mapped = new Map();
     for (const result of data.results) {
       const id = result?.runId;
@@ -165,9 +178,13 @@ export function observeJobs(events, owner, change) {
     if (started) {
       if (job.started) return;
       job.started = true;
-      job.name = ROLES.get(payload.agent) ?? 'Job';
       const origin = calls.get(payload.toolCallId);
-      if (origin) job.brief = origin.get(payload.description);
+      const parent = jobs.get(payload.parentWorkflowRunId);
+      job.name = payload.mode === 'workflow' ? 'Workflow' : ROLES.get(payload.agent) ?? 'Job';
+      if (job.name === 'Workflow') {
+        if (!job.ended && origin) job.labels = origin;
+      } else if (parent?.name === 'Workflow') job.brief = parent.labels?.get(payload.description);
+      else if (origin) job.brief = origin.get(payload.description);
       else {
         // Workflow jobs can carry a child call ID, not the outer tool call ID.
         const candidates = [...calls.values()].filter((labels) => labels.has(payload.description));
@@ -176,6 +193,7 @@ export function observeJobs(events, owner, change) {
     } else {
       if (job.ended) return;
       job.ended = true;
+      delete job.labels;
       job.failed = payload.success === false;
     }
     publish();
